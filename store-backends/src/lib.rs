@@ -27,6 +27,8 @@ mod postgres_tls;
 pub mod postgres_url;
 #[cfg(any(feature = "sqlite", feature = "_postgres"))]
 mod provisioning;
+#[cfg(feature = "sqlite")]
+mod resources;
 #[cfg(any(feature = "sqlite", feature = "_postgres"))]
 mod schemas;
 #[cfg(feature = "sqlite")]
@@ -46,6 +48,8 @@ pub use postgres_tls::PgTlsConfig;
 pub(crate) use praxis_ai_store::PoolConfig;
 #[cfg(feature = "_postgres")]
 pub(crate) use praxis_ai_store::SslMode;
+#[cfg(feature = "sqlite")]
+pub use resources::{DEFAULT_RESOURCE_TABLE_PREFIX, SqliteResourceStore};
 /// Measure work that an append actually adds. Existing item rows are not read
 /// or rebuilt by append-back and therefore do not consume this operation's
 /// allowance again.

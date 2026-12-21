@@ -16,6 +16,7 @@ mod files;
 mod owner;
 mod reaper_config;
 mod registry;
+mod resources;
 mod retained_payload;
 mod schema_objects;
 mod size;
@@ -47,6 +48,12 @@ pub use files::{
 pub use owner::{StateOwner, StateOwnerError, validate_component};
 pub use reaper_config::{DEFAULT_SWEEP_BATCH_SIZE, DEFAULT_SWEEP_INTERVAL_SECS, ReaperConfig, ReaperPolicy};
 pub use registry::{OwnerScopedStore, StoreRegistry};
+#[cfg(any(test, feature = "test-support"))]
+pub use resources::InMemoryResourceStore;
+pub use resources::{
+    RESOURCE_STORE_SCHEMA_VERSION, ResourceCommit, ResourceKey, ResourceMutation, ResourceRecord, ResourceSnapshot,
+    ResourceStore, ResourceStoreError, ResourceStoreMetadata,
+};
 pub use retained_payload::{
     RETAINED_JSON_BYTE_MULTIPLIER, RETAINED_JSON_NODE_BYTES, json_payload_charge, json_values_charge, retained_charge,
 };

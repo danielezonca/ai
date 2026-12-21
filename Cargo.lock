@@ -3758,6 +3758,7 @@ dependencies = [
  "openssl",
  "percent-encoding",
  "praxis-ai-apis",
+ "praxis-ai-store",
  "praxis-policy",
  "praxis-proxy-core",
  "praxis-proxy-filter",

@@ -65,6 +65,12 @@ macro_rules! string_identity {
             }
         }
 
+        impl From<&$name> for $name {
+            fn from(value: &$name) -> Self {
+                value.clone()
+            }
+        }
+
         impl From<$name> for String {
             fn from(value: $name) -> Self {
                 value.into_string()

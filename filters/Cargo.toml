@@ -132,6 +132,7 @@ percent-encoding = { workspace = true }
 # `mcp-client`: the `mcp` broker runs its backend session handshake and
 # termination through the shared MCP client.
 praxis-ai-apis = { workspace = true, features = ["mcp-client"] }
+praxis-ai-store = { workspace = true }
 praxis-core = { workspace = true }
 # chain-binding: ChainBindingContext for register.rs outbound-chain wiring.
 # upstream-binding: the routers bind the upstream with their decision.
@@ -156,6 +157,8 @@ url = { workspace = true }
 zeroize = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
+# In-memory ResourceStore for the gateway-auth snapshot integration test.
+praxis-ai-store = { workspace = true, features = ["test-support"] }
 # The SigV4 reference implementation the OpenSSL-backed signer is checked
 # against (filters/src/aws/signing.rs); never linked into the binary.
 aws-sigv4 = { workspace = true }

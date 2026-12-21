@@ -17,6 +17,7 @@ pub mod azure;
 pub mod callout;
 #[cfg(feature = "model-catalog-filter")]
 pub mod catalog;
+pub mod gateway_auth;
 #[cfg(feature = "gcp-adc-filter")]
 pub mod gcp;
 pub mod guardrails;
@@ -49,6 +50,10 @@ pub use azure::AzureAdFilter;
 pub use callout::HttpCalloutFilter;
 #[cfg(feature = "model-catalog-filter")]
 pub use catalog::ModelCatalogFilter;
+pub use gateway_auth::{
+    AccessError, AccessEvaluator, AuthError, GatewayAuth, GatewayAuthenticator, GatewayPrincipal, Readiness,
+    VerifiedIdentity, VisibleModel,
+};
 #[cfg(feature = "gcp-adc-filter")]
 pub use gcp::GcpAdcFilter;
 pub use guardrails::{AiGuardrailsFilter, seed_guardrail_callout_metrics};

@@ -23,6 +23,7 @@ pub mod callout_policy;
 pub mod callout_target;
 pub mod classifier;
 pub mod credential_source;
+pub mod gateway;
 pub mod gemini;
 pub mod guardrail_messages;
 pub mod hash;

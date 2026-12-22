@@ -16,7 +16,7 @@ It is one tenant, one instance, and one replica.
 | `deployment.yaml` | Admin `9201`, consumer `9202`, and private metrics `9901` ports |
 | `service.yaml` | Cluster-internal consumer and admin Service ports |
 | `kustomization.yaml` | Render/validate the complete recipe with `kubectl kustomize` |
-| `deploy.sh` | Apply the PVC/Secret/ConfigMap, wait for the init Job, then roll out serving |
+| `deploy.sh` | Render kustomize, apply shared resources, wait for the init Job, then roll out serving |
 
 ## Before you apply
 
@@ -54,8 +54,10 @@ export NAMESPACE=praxis-ai   # optional; otherwise use the current namespace
 
 Do not use a single `kubectl apply -k .` for the first install. Kustomize has no
 ordering dependency between the Job and Deployment, so the serving pod could
-hydrate before the store exists. `kubectl kustomize .` is intended for
-rendering and structural validation only.
+hydrate before the store exists. `deploy.sh` renders the kustomization, applies
+the shared objects and init Job first, waits for completion, and only then
+applies the Deployment. Image overrides and patches therefore reach every
+phase.
 
 ## Bootstrap and call
 

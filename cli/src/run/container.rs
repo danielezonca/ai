@@ -87,8 +87,9 @@ pub(crate) fn start(
     if !volume_exists {
         run_checked(&engine, &["volume", "create", &container.volume])?;
     }
-    let init_entries = archive_entries(state, !initialized)?;
-    run_init_container(&engine, container, state, !initialized, &init_entries)?;
+    let initialize_store = !initialized && !volume_has_store(&engine, container)?;
+    let init_entries = archive_entries(state, initialize_store)?;
+    run_init_container(&engine, container, state, initialize_store, &init_entries)?;
 
     let mut started_here = false;
     let already_running = if let Some(inspect) = inspect_container(&engine, &container.name)? {
@@ -186,6 +187,39 @@ fn archive_entries(state: &StatePaths, first_run: bool) -> Result<Vec<TarEntry>>
         entries.push(TarEntry::from_file("bootstrap-token", &state.bootstrap_token())?);
     }
     Ok(entries)
+}
+
+/// Whether the named volume already contains a non-empty resource store.
+fn volume_has_store(engine: &str, container: &crate::runtime::ContainerRuntime) -> Result<bool> {
+    let probe_name = format!("{}-probe", container.name);
+    let _status = Command::new(engine)
+        .args(["rm", "-f", &probe_name])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let output = Command::new(engine)
+        .arg("run")
+        .arg("--rm")
+        .arg("--name")
+        .arg(&probe_name)
+        .arg("--network")
+        .arg("none")
+        .arg("--mount")
+        .arg(format!("type=volume,src={},dst={VOLUME_MOUNT}", container.volume))
+        .arg("--entrypoint")
+        .arg("/bin/sh")
+        .arg(&container.image)
+        .arg("-c")
+        .arg("test -s /var/lib/praxis/resources.db")
+        .output()
+        .map_err(|error| CliError::operational(format!("could not inspect the resource volume: {error}")))?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(CliError::operational(
+            "could not determine whether the resource volume is initialized",
+        )),
+    }
 }
 
 /// Run the one-shot init or sync container.

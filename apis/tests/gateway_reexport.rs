@@ -3,7 +3,7 @@
 
 //! Compile-time compatibility guard for the `praxis_ai_apis::gateway` path.
 
-#![allow(clippy::unwrap_used, reason = "compatibility test")]
+#![allow(clippy::expect_used, clippy::unwrap_used, reason = "compatibility test")]
 
 use praxis_ai_apis::gateway::{AdminState, InstanceId, ResourceSet, TenantId};
 

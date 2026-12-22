@@ -1,4 +1,4 @@
-# Consumer model-list seed for the AI-owned /v1/models endpoint.
+# Consumer model-list and Chat Completions seed for the AI-owned listener.
 #
 # Mount the consumer key at the referenced path, then initialize with:
 #   PRAXIS_AI_ADMIN_BOOTSTRAP_TOKEN=... \
@@ -24,6 +24,7 @@ upstream_credentials:
     source:
       env_var: LOCAL_UPSTREAM_TOKEN
     header_name: Authorization
+    header_prefix: "Bearer "
 auth_policies:
   - id: ns/standard
     tenant_id: tenant-a

@@ -2,8 +2,9 @@
 
 The AI admin listener manages the independent resource store for one gateway
 instance. It is separate from the consumer listener and from the core admin
-API. Consumer `GET /v1/models` is served by the
-[consumer listener](consumer-api.md); inference and dynamic routing are not
+API. Consumer `GET /v1/models` and buffered
+`POST /v1/chat/completions` are served by the
+[consumer listener](consumer-api.md); Responses and dynamic routing are not
 part of either surface yet.
 
 ## Security boundary

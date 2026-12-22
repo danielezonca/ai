@@ -120,7 +120,7 @@ fn boot_server(
     let _cert_shutdowns = register_protocols(&mut server, &config, &state.pipelines);
     register_admin_endpoints(&mut server, &config, health_registry, &state.kv_stores);
     #[cfg(feature = "store-sqlite")]
-    register_ai_resource_listeners(&mut server);
+    register_ai_resource_listeners(&mut server, &config, state.subrequest_client.clone());
     // Seed after the Prometheus recorder is installed so zero-valued attempt
     // series appear on `/metrics` before any NeMo traffic.
     praxis_ai_filters::seed_guardrail_callout_metrics();
@@ -367,7 +367,11 @@ fn register_admin_endpoints(
     clippy::too_many_lines,
     reason = "admin and consumer listeners share one hydration runtime"
 )]
-fn register_ai_resource_listeners(server: &mut PingoraServerRuntime) {
+fn register_ai_resource_listeners(
+    server: &mut PingoraServerRuntime,
+    config: &Config,
+    subrequest_client: praxis_core::subrequest::SubRequestClient,
+) {
     let admin_config = match crate::admin::admin_listener_config() {
         Ok(config) => config,
         Err(error) => fatal(&error),
@@ -398,8 +402,19 @@ fn register_ai_resource_listeners(server: &mut PingoraServerRuntime) {
     if let Some(config) = &admin_config {
         crate::admin::register_admin_listener(server, config, Arc::clone(&admin_runtime));
     }
-    if let Some(config) = &consumer_config {
-        crate::consumer::register_consumer_listener(server, config, Arc::clone(&resources));
+    if let Some(consumer_config) = &consumer_config {
+        let request_body_limit = config
+            .body_limits
+            .max_request_bytes
+            .unwrap_or_else(|| config.body_limits.max_buffer_bytes.get());
+        crate::consumer::register_consumer_listener(
+            server,
+            consumer_config,
+            Arc::clone(&resources),
+            subrequest_client,
+            config.insecure_options.allow_private_upstreams,
+            request_body_limit,
+        );
     }
 }
 

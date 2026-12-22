@@ -1,9 +1,12 @@
-# Consumer Models API
+# Consumer API
 
-The consumer listener exposes authenticated model discovery for one gateway
-instance. `GET /v1/models` is the only route in this vertical slice. Chat
-Completions, Responses, and dynamic inference routing are not served by this
-listener yet.
+The consumer listener exposes authenticated model discovery and buffered Chat
+Completions for one gateway instance:
+
+- `GET /v1/models`
+- `POST /v1/chat/completions` (non-streaming)
+
+Responses and dynamic inference routing are not served by this listener.
 
 ## Listener and wiring
 
@@ -62,9 +65,43 @@ body. A key must be active, unexpired, and bound to a subscription in that
 tenant. The key is looked up by its MaaS-compatible verifier; plaintext keys
 and key hashes are never returned or logged.
 
+## Chat Completions
+
+`POST /v1/chat/completions` accepts an OpenAI-compatible JSON body. The
+`model` member must be present exactly once and must be a string; unknown or
+unauthorized models fail closed before any upstream connection.
+
+The request is authorized through the same subscription, `AuthPolicy`, owner,
+alias, and readiness checks as model listing. The listener then resolves the
+model's resource-defined upstream and credential from the same immutable
+snapshot. The outbound JSON body keeps every field except `model`, which is
+rewritten to the resource's `target_model`.
+
+Only `Content-Type`, `Accept`, `Host`, and the upstream credential are sent to
+the provider. Consumer `Authorization`, `x-api-key`, tenant headers, and other
+inbound headers are not forwarded. The upstream credential comes from the
+model's `credential` reference, falling back to the upstream's reference. Its
+header defaults to `Authorization`; `header_prefix` is prepended verbatim, so
+set `header_prefix: "Bearer "` for a bearer token. An absent prefix sends the
+raw token.
+
+The listener buffers the upstream response and returns its status, body, and
+`Content-Type`, with `Cache-Control: no-store`. Known consumer and upstream
+secrets echoed in an upstream body are redacted. Transport failures return
+`502`; an expired upstream deadline returns `504`.
+
+Streaming is not served. A request with `stream: true` returns `400` without
+contacting the upstream; use `stream: false` or omit the field. The request
+body is bounded by `body_limits.max_request_bytes`.
+
+Resource upstreams use `insecure_options.allow_private_upstreams` for the
+private-address policy. Loopback and other private upstream endpoints are
+refused unless that option is enabled, which is appropriate only for an
+isolated local deployment.
+
 ## Response
 
-A successful response uses the OpenAI list shape:
+A successful model-list response uses the OpenAI list shape:
 
 ```json
 {
@@ -97,10 +134,16 @@ A model is listed only when all of these hold:
 
 | Status | Meaning |
 |--------|---------|
-| 200 | The caller is entitled to at least one model. `data` may be empty when readiness filters every entitled model. |
+| 200 | Model list returned, or the upstream Chat Completions status/body was returned unchanged. |
+| 400 | The chat body is malformed, repeats `model`, has a non-string `model`, or requests `stream: true`. |
 | 401 | The credential is missing, malformed, unknown, revoked, or expired. |
-| 403 | The credential is valid but has no applicable entitlement: the bound subscription cannot be selected, the owner does not match, or the subscription/AuthPolicy intersection grants no model. |
-| 503 | The resource store is unhydrated, unavailable, or its last publication failed. |
+| 403 | The credential is valid but has no applicable entitlement: the bound subscription cannot be selected, the owner does not match, the subscription/AuthPolicy intersection grants no model, or the model is not ready. |
+| 404 | The chat model is unknown, or the route does not exist. |
+| 405 | The route exists with another method. `Allow` names the supported method. |
+| 413 | The chat request body exceeded `body_limits.max_request_bytes`. |
+| 502 | The upstream exchange failed or returned an invalid transport response. |
+| 503 | The resource store is unhydrated, unavailable, or its last publication failed; or the selected upstream/credential cannot be resolved. |
+| 504 | The upstream did not complete within the listener deadline. |
 
 Errors use the OpenAI error envelope with `message`, `type`, `param`, and
 `code`. Responses use `Cache-Control: no-store`.

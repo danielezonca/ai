@@ -1,21 +1,35 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Praxis Contributors
 
-//! HTTP adapter for the authenticated consumer model-list endpoint.
+//! HTTP adapter for the authenticated consumer API.
 //!
-//! The routing and authorization logic is exposed as an ordinary handler so
-//! it can be tested without constructing a Pingora session.
+//! The routing and authorization logic is exposed as an ordinary async
+//! handler so it can be tested without constructing a Pingora session.
 //! [`ConsumerHttpApp`] also implements [`ServeHttp`] for the production
-//! listener.
+//! listener. Chat Completions is served in buffered (non-streaming) mode;
+//! SSE streaming requires a dedicated `HttpServerApp` adapter.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use async_trait::async_trait;
-use http::{HeaderMap, HeaderValue, Method, Response, StatusCode, header};
+use http::{HeaderMap, HeaderName, HeaderValue, Method, Response, StatusCode, header};
 use pingora_core::{apps::http_app::ServeHttp, protocols::http::ServerSession};
-use praxis_ai_apis::gateway::TenantId;
-use praxis_ai_filters::gateway_auth::{AccessEvaluator, AuthError, GatewayAuthenticator, Readiness, VisibleModel};
+use praxis_ai_apis::{
+    credential_source::{MAX_SOURCE_LEN, MAX_TOKEN_BYTES},
+    gateway::{SecretSource, TenantId, UpstreamCredential, UpstreamEndpoint, UpstreamTls},
+    model_field::{self, ParseError},
+};
+use praxis_ai_filters::gateway_auth::{
+    AccessError, AccessEvaluator, AuthError, GatewayAuthenticator, GatewayPrincipal, GatewaySnapshot, Readiness,
+    VisibleModel,
+};
+use praxis_core::{
+    connectivity::{ConnectionOptions, Upstream as CoreUpstream},
+    egress::PeerSpec,
+    subrequest::{SubRequest, SubRequestClient, SubRequestError, SubResponse},
+};
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
 use crate::{resources::HydrationState, runtime::ResourceRuntime};
 
@@ -27,6 +41,16 @@ const MODEL_OBJECT: &str = "model";
 const DEFAULT_OWNED_BY: &str = "praxis";
 /// Stable creation timestamp for resource-backed models.
 const UNKNOWN_CREATED: u64 = 0;
+/// OpenAI chat-completions route.
+const CHAT_COMPLETIONS_PATH: &str = "/v1/chat/completions";
+/// Default upstream credential header.
+const DEFAULT_CREDENTIAL_HEADER: &str = "Authorization";
+/// Default consumer request-body cap.
+const DEFAULT_REQUEST_BODY_LIMIT: usize = 10 * 1024 * 1024;
+/// End-to-end upstream chat deadline.
+const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(30);
+/// Redaction marker used when an upstream echoes a known secret.
+const REDACTED: &[u8] = b"[redacted]";
 
 /// One consumer HTTP request, independent of Pingora.
 #[derive(Clone, Debug)]
@@ -37,6 +61,8 @@ pub struct ConsumerHttpRequest {
     pub path: String,
     /// Request headers.
     pub headers: HeaderMap,
+    /// Bounded request body. Empty for `GET`.
+    pub body: Vec<u8>,
 }
 
 impl ConsumerHttpRequest {
@@ -47,7 +73,15 @@ impl ConsumerHttpRequest {
             method,
             path: path.into(),
             headers: HeaderMap::new(),
+            body: Vec::new(),
         }
+    }
+
+    /// Attach a request body.
+    #[must_use]
+    pub fn with_body(mut self, body: impl Into<Vec<u8>>) -> Self {
+        self.body = body.into();
+        self
     }
 
     /// Attach an `Authorization: Bearer` credential.
@@ -85,7 +119,8 @@ pub struct ConsumerHttpResponse {
     pub status: StatusCode,
     /// Response headers.
     pub headers: HeaderMap,
-    /// JSON response body.
+    /// Response body. Local errors and model lists are JSON; upstream
+    /// Chat Completions bodies are passed through.
     pub body: Vec<u8>,
 }
 
@@ -100,7 +135,7 @@ impl ConsumerHttpResponse {
     }
 }
 
-/// Consumer model-list application over the shared resource runtime.
+/// Consumer API application over the shared resource runtime.
 #[derive(Clone, Debug)]
 pub struct ConsumerHttpApp {
     /// Shared resource-service slot populated by the hydration service.
@@ -109,6 +144,14 @@ pub struct ConsumerHttpApp {
     tenant_id: TenantId,
     /// Optional test/embedding override for runtime readiness.
     readiness: Option<Readiness>,
+    /// Shared process-wide sub-request client for upstream chat calls.
+    subrequest_client: Option<SubRequestClient>,
+    /// Whether private/loopback upstream addresses may be dialed.
+    allow_private_upstreams: bool,
+    /// Maximum accepted consumer request body.
+    request_body_limit: usize,
+    /// End-to-end upstream chat deadline.
+    upstream_timeout: Duration,
 }
 
 impl ConsumerHttpApp {
@@ -119,6 +162,10 @@ impl ConsumerHttpApp {
             resources,
             tenant_id,
             readiness: None,
+            subrequest_client: None,
+            allow_private_upstreams: false,
+            request_body_limit: DEFAULT_REQUEST_BODY_LIMIT,
+            upstream_timeout: UPSTREAM_TIMEOUT,
         }
     }
 
@@ -133,39 +180,82 @@ impl ConsumerHttpApp {
         self
     }
 
+    /// Configure upstream forwarding.
+    ///
+    /// `allow_private_upstreams` mirrors the core insecure option of the same name.
+    /// The request limit is the configured `body_limits.max_request_bytes`,
+    /// falling back to the buffering ceiling when that limit is unbounded.
+    #[must_use]
+    pub fn with_forwarding(
+        mut self,
+        client: SubRequestClient,
+        allow_private_upstreams: bool,
+        request_body_limit: usize,
+        upstream_timeout: Duration,
+    ) -> Self {
+        self.subrequest_client = Some(client);
+        self.allow_private_upstreams = allow_private_upstreams;
+        self.request_body_limit = request_body_limit;
+        self.upstream_timeout = upstream_timeout;
+        self
+    }
+
     /// Handle one consumer request.
-    pub fn handle(&self, request: ConsumerHttpRequest) -> ConsumerHttpResponse {
-        let ConsumerHttpRequest { method, path, headers } = request;
-        if normalize_path(&path) != "/v1/models" {
-            return not_found();
+    pub async fn handle(&self, request: ConsumerHttpRequest) -> ConsumerHttpResponse {
+        let path = normalize_path(&request.path).to_owned();
+        match (request.method.clone(), path.as_str()) {
+            (Method::GET, "/v1/models") => self.models_response(&request.headers),
+            (Method::POST, CHAT_COMPLETIONS_PATH) => self.chat_response(request).await,
+            (_method, "/v1/models") => method_not_allowed("GET"),
+            (_method, CHAT_COMPLETIONS_PATH) => method_not_allowed("POST"),
+            _ => not_found(),
         }
-        if method != Method::GET {
-            return method_not_allowed();
+    }
+
+    /// Return the ready shared snapshot or the same `503` used by both routes.
+    #[expect(
+        clippy::result_large_err,
+        reason = "the error is the complete response; boxing would obscure every route branch"
+    )]
+    fn ready_snapshot(&self) -> Result<Arc<GatewaySnapshot>, ConsumerHttpResponse> {
+        let Some(service) = self.resources.service() else {
+            return Err(unavailable());
+        };
+        let status = service.status();
+        if status.hydration != HydrationState::Ready || status.revision.is_none() {
+            return Err(unavailable());
         }
-        self.models_response(&headers)
+        service.snapshot().ok_or_else(unavailable)
+    }
+
+    /// Authenticate one request against the supplied immutable snapshot.
+    #[expect(
+        clippy::result_large_err,
+        reason = "the error is the complete response; boxing would obscure every route branch"
+    )]
+    fn authenticate(
+        &self,
+        snapshot: &GatewaySnapshot,
+        headers: &HeaderMap,
+    ) -> Result<GatewayPrincipal, ConsumerHttpResponse> {
+        let Some(credential) = extract_credential(headers) else {
+            return Err(unauthorized());
+        };
+        GatewayAuthenticator::new(self.tenant_id.clone())
+            .authenticate(&snapshot.resources, credential)
+            .map_err(|error| auth_error(&error))
     }
 
     /// Authenticate the request and render the visible model list.
     fn models_response(&self, headers: &HeaderMap) -> ConsumerHttpResponse {
-        let Some(service) = self.resources.service() else {
-            return unavailable();
+        let snapshot = match self.ready_snapshot() {
+            Ok(snapshot) => snapshot,
+            Err(response) => return response,
         };
-        let status = service.status();
-        if status.hydration != HydrationState::Ready || status.revision.is_none() {
-            return unavailable();
-        }
-        let Some(snapshot) = service.snapshot() else {
-            return unavailable();
+        let principal = match self.authenticate(&snapshot, headers) {
+            Ok(principal) => principal,
+            Err(response) => return response,
         };
-
-        let Some(credential) = extract_credential(headers) else {
-            return unauthorized();
-        };
-        let principal =
-            match GatewayAuthenticator::new(self.tenant_id.clone()).authenticate(&snapshot.resources, credential) {
-                Ok(principal) => principal,
-                Err(error) => return auth_error(&error),
-            };
         self.visible_models_response(&snapshot.resources, &principal)
     }
 
@@ -173,7 +263,7 @@ impl ConsumerHttpApp {
     fn visible_models_response(
         &self,
         resources: &praxis_ai_apis::gateway::ResourceSet,
-        principal: &praxis_ai_filters::gateway_auth::GatewayPrincipal,
+        principal: &GatewayPrincipal,
     ) -> ConsumerHttpResponse {
         let readiness = self
             .readiness
@@ -201,19 +291,337 @@ impl ConsumerHttpApp {
             }),
         )
     }
+
+    /// Authorize and forward one non-streaming Chat Completions request.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the route is one linear authorization/resolution/exchange pipeline"
+    )]
+    #[expect(
+        clippy::large_stack_frames,
+        reason = "the buffered core client future dominates the async state size"
+    )]
+    async fn chat_response(&self, request: ConsumerHttpRequest) -> ConsumerHttpResponse {
+        let snapshot = match self.ready_snapshot() {
+            Ok(snapshot) => snapshot,
+            Err(response) => return response,
+        };
+        let principal = match self.authenticate(&snapshot, &request.headers) {
+            Ok(principal) => principal,
+            Err(response) => return response,
+        };
+        if request.body.len() > self.request_body_limit {
+            return payload_too_large();
+        }
+        let consumer_secret = extract_credential(&request.headers).unwrap_or_default().to_owned();
+        let object = match model_field::parse_object(&request.body) {
+            Ok(object) => object,
+            Err(ParseError::DuplicateModel) => return invalid_body(model_field::DUPLICATE_MODEL_MESSAGE),
+            Err(ParseError::Json(_)) => return invalid_body("request body is not valid JSON"),
+            Err(ParseError::NotObject) => return invalid_body("request body must be a JSON object"),
+        };
+        let Some(requested_model) = object.get("model").and_then(Value::as_str) else {
+            return invalid_body("request body must include a string 'model' field");
+        };
+        let requested_model = requested_model.to_owned();
+        if object.get("stream").and_then(Value::as_bool) == Some(true) {
+            return streaming_unsupported();
+        }
+
+        let readiness = self
+            .readiness
+            .clone()
+            .unwrap_or_else(|| Readiness::from_resources(&snapshot.resources));
+        let evaluator = AccessEvaluator::new(&snapshot.resources, &self.tenant_id).with_readiness(readiness);
+        let visible = match evaluator.resolve_model(&principal, &requested_model) {
+            Ok(visible) => visible,
+            Err(error) => return access_error(&error),
+        };
+        if visible.api_format != "openai" {
+            return upstream_unavailable();
+        }
+        let Some(client) = self.subrequest_client.as_ref() else {
+            return upstream_unavailable();
+        };
+        let Some(model) = snapshot
+            .resources
+            .models
+            .iter()
+            .find(|model| model.tenant_id == self.tenant_id && model.id == visible.canonical_model)
+        else {
+            return upstream_unavailable();
+        };
+        let Some(upstream) = snapshot
+            .resources
+            .upstreams
+            .iter()
+            .find(|upstream| upstream.tenant_id == self.tenant_id && upstream.id == visible.upstream)
+        else {
+            return upstream_unavailable();
+        };
+        let credential_ref = model.credential.as_ref().or(upstream.credential.as_ref());
+        let credential = match credential_ref {
+            Some(reference) => {
+                let Some(stored) = snapshot
+                    .resources
+                    .upstream_credentials
+                    .iter()
+                    .find(|credential| credential.tenant_id == self.tenant_id && credential.id == *reference)
+                else {
+                    return upstream_unavailable();
+                };
+                match outbound_credential(stored) {
+                    Ok(credential) => Some(credential),
+                    Err(response) => return response,
+                }
+            },
+            None => None,
+        };
+        let peer = match self.upstream_peer(&upstream.endpoint).await {
+            Ok(peer) => peer,
+            Err(response) => return response,
+        };
+        let mut outbound = match outbound_headers(&request.headers, &upstream.endpoint, credential.as_ref()) {
+            Ok(headers) => headers,
+            Err(response) => return response,
+        };
+        // The upstream request must never inherit the consumer credential.
+        outbound.remove(header::AUTHORIZATION);
+        outbound.remove("x-api-key");
+        if let Some(credential) = &credential {
+            outbound.insert(credential.header_name.clone(), credential.header_value.clone());
+        }
+        let mut object = object;
+        object.insert("model".to_owned(), Value::String(visible.target_model));
+        let body = match serde_json::to_vec(&Value::Object(object)) {
+            Ok(body) => body,
+            Err(_error) => return upstream_unavailable(),
+        };
+        let outbound_request = SubRequest {
+            method: Method::POST,
+            uri: http::Uri::from_static(CHAT_COMPLETIONS_PATH),
+            headers: outbound,
+            body: body.into(),
+        };
+        let result = Box::pin(client.execute(
+            &peer,
+            &outbound_request,
+            client.max_response_bytes(),
+            self.upstream_timeout,
+            None,
+        ))
+        .await;
+        match result {
+            Ok(response) => upstream_response(
+                &response,
+                consumer_secret.as_bytes(),
+                credential.as_ref().map(|credential| credential.token.as_bytes()),
+            ),
+            Err(error) => transport_error(&error),
+        }
+    }
+
+    /// Resolve a resource endpoint into a policy-checked core peer.
+    async fn upstream_peer(&self, endpoint: &UpstreamEndpoint) -> Result<PeerSpec, ConsumerHttpResponse> {
+        let tls = match endpoint.tls.as_ref() {
+            Some(tls) if tls.enabled => Some(cached_tls(tls)?),
+            Some(_tls) => None,
+            None => None,
+        };
+        let address: Arc<str> = Arc::from(endpoint_address(&endpoint.host, endpoint.port));
+        let upstream = CoreUpstream {
+            address,
+            authority: None,
+            base_path: None,
+            connection: Arc::new(ConnectionOptions::default()),
+            tls,
+        };
+        PeerSpec::from_upstream(&upstream, self.allow_private_upstreams)
+            .await
+            .map_err(|_error| upstream_unavailable())
+    }
 }
 
 #[async_trait]
 impl ServeHttp for ConsumerHttpApp {
     async fn response(&self, http_session: &mut ServerSession) -> Response<Vec<u8>> {
         let request = http_session.req_header();
-        let request = ConsumerHttpRequest {
+        let mut consumer_request = ConsumerHttpRequest {
             method: request.method.clone(),
             path: request.uri.path().to_owned(),
             headers: request.headers.clone(),
+            body: Vec::new(),
         };
-        into_raw_response(self.handle(request))
+        if consumer_request.method == Method::POST && normalize_path(&consumer_request.path) == CHAT_COMPLETIONS_PATH {
+            loop {
+                match http_session.read_request_body().await {
+                    Ok(Some(chunk)) => {
+                        if consumer_request.body.len().saturating_add(chunk.len()) > self.request_body_limit {
+                            return into_raw_response(payload_too_large());
+                        }
+                        consumer_request.body.extend_from_slice(&chunk);
+                    },
+                    Ok(None) => break,
+                    Err(_error) => return into_raw_response(invalid_body("could not read request body")),
+                }
+            }
+        }
+        into_raw_response(self.handle(consumer_request).await)
     }
+}
+
+/// Resolved upstream credential, marked sensitive in the outbound map.
+struct OutboundCredential {
+    /// Header carrying the credential.
+    header_name: HeaderName,
+    /// Complete header value, including any configured prefix.
+    header_value: HeaderValue,
+    /// Raw token retained for response redaction.
+    token: Zeroizing<String>,
+}
+
+impl std::fmt::Debug for OutboundCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OutboundCredential")
+            .field("header_name", &self.header_name)
+            .field("header_value", &"[REDACTED]")
+            .field("token", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// Failure categories for upstream credential resolution.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SecretFailure {
+    /// Source shape is invalid.
+    InvalidSource,
+    /// Environment variable is absent or not Unicode.
+    MissingEnvironment,
+    /// File could not be read or was not UTF-8.
+    UnreadableFile,
+    /// Token is empty, oversized, or source name is invalid.
+    InvalidToken,
+}
+
+/// Resolve a resource `SecretSource` into a bounded raw token.
+fn resolve_secret(source: &SecretSource) -> Result<Zeroizing<String>, SecretFailure> {
+    let raw = match (&source.env_var, &source.file) {
+        (Some(variable), None) => {
+            if variable.is_empty() || variable.len() > MAX_SOURCE_LEN {
+                return Err(SecretFailure::InvalidSource);
+            }
+            std::env::var(variable).map_err(|_error| SecretFailure::MissingEnvironment)?
+        },
+        (None, Some(path)) => {
+            if path.is_empty() || path.len() > MAX_SOURCE_LEN {
+                return Err(SecretFailure::InvalidSource);
+            }
+            read_secret_file(path)?
+        },
+        (Some(_), Some(_)) | (None, None) => return Err(SecretFailure::InvalidSource),
+    };
+    let token = raw.trim();
+    if token.is_empty() || token.len() > MAX_TOKEN_BYTES {
+        return Err(SecretFailure::InvalidToken);
+    }
+    Ok(Zeroizing::new(token.to_owned()))
+}
+
+/// Read a mounted secret file with a hard bound and UTF-8 validation.
+fn read_secret_file(path: &str) -> Result<String, SecretFailure> {
+    use std::io::Read as _;
+
+    let file = std::fs::File::open(path).map_err(|_error| SecretFailure::UnreadableFile)?;
+    let mut bytes = Vec::new();
+    let limit = u64::try_from(MAX_TOKEN_BYTES).unwrap_or(u64::MAX).saturating_add(1);
+    file.take(limit)
+        .read_to_end(&mut bytes)
+        .map_err(|_error| SecretFailure::UnreadableFile)?;
+    if bytes.len() > MAX_TOKEN_BYTES {
+        return Err(SecretFailure::InvalidToken);
+    }
+    String::from_utf8(bytes).map_err(|_error| SecretFailure::UnreadableFile)
+}
+
+/// Build the upstream credential header from resource configuration.
+#[expect(
+    clippy::result_large_err,
+    reason = "the error is the complete response; boxing would obscure the caller"
+)]
+fn outbound_credential(credential: &UpstreamCredential) -> Result<OutboundCredential, ConsumerHttpResponse> {
+    let token = resolve_secret(&credential.source).map_err(|_failure| credential_unavailable())?;
+    let name = credential.header_name.as_deref().unwrap_or(DEFAULT_CREDENTIAL_HEADER);
+    let header_name = HeaderName::from_bytes(name.as_bytes()).map_err(|_error| credential_unavailable())?;
+    if header_name == header::HOST
+        || header_name == header::CONTENT_LENGTH
+        || header_name == header::TRANSFER_ENCODING
+        || header_name == header::CONNECTION
+    {
+        return Err(credential_unavailable());
+    }
+    let mut value = String::new();
+    if let Some(prefix) = &credential.header_prefix {
+        value.push_str(prefix);
+    }
+    value.push_str(token.as_str());
+    let mut header_value = HeaderValue::from_str(&value).map_err(|_error| credential_unavailable())?;
+    header_value.set_sensitive(true);
+    Ok(OutboundCredential {
+        header_name,
+        header_value,
+        token,
+    })
+}
+
+/// Build a fresh outbound header map. Consumer headers are never forwarded.
+#[expect(
+    clippy::result_large_err,
+    reason = "the error is the complete response; boxing would obscure the caller"
+)]
+fn outbound_headers(
+    inbound: &HeaderMap,
+    endpoint: &UpstreamEndpoint,
+    credential: Option<&OutboundCredential>,
+) -> Result<HeaderMap, ConsumerHttpResponse> {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    if let Some(accept) = inbound.get(header::ACCEPT) {
+        headers.insert(header::ACCEPT, accept.clone());
+    }
+    let host = HeaderValue::from_str(&endpoint_address(&endpoint.host, endpoint.port))
+        .map_err(|_error| upstream_unavailable())?;
+    headers.insert(header::HOST, host);
+    if let Some(credential) = credential {
+        headers.insert(credential.header_name.clone(), credential.header_value.clone());
+    }
+    Ok(headers)
+}
+
+/// Format `host:port`, bracketing IPv6 literals.
+fn endpoint_address(host: &str, port: u16) -> String {
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(host);
+    if bare.contains(':') {
+        format!("[{bare}]:{port}")
+    } else {
+        format!("{bare}:{port}")
+    }
+}
+
+/// Convert resource TLS into cached core TLS material.
+#[expect(
+    clippy::result_large_err,
+    reason = "the error is the complete response; boxing would obscure the caller"
+)]
+fn cached_tls(tls: &UpstreamTls) -> Result<praxis_tls::CachedClusterTls, ConsumerHttpResponse> {
+    let config = praxis_tls::ClusterTls {
+        sni: tls.server_name.clone(),
+        ..praxis_tls::ClusterTls::default()
+    };
+    config.validate().map_err(|_error| upstream_unavailable())?;
+    praxis_tls::CachedClusterTls::try_from_config(&config).map_err(|_error| upstream_unavailable())
 }
 
 /// Normalize a trailing slash without accepting arbitrary path variants.
@@ -343,15 +751,150 @@ fn not_found() -> ConsumerHttpResponse {
     )
 }
 
+/// Map model-access denial to a non-enumerating product response.
+fn access_error(error: &AccessError) -> ConsumerHttpResponse {
+    if error.status_code() == StatusCode::NOT_FOUND.as_u16() {
+        error_response(
+            StatusCode::NOT_FOUND,
+            "invalid_request_error",
+            "model_not_found",
+            "the requested model is not available",
+        )
+    } else {
+        forbidden()
+    }
+}
+
+/// Request body exceeded the configured ceiling.
+fn payload_too_large() -> ConsumerHttpResponse {
+    error_response(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "invalid_request_error",
+        "request_too_large",
+        "request body is too large",
+    )
+}
+
+/// Streaming is not served by the buffered consumer adapter.
+fn streaming_unsupported() -> ConsumerHttpResponse {
+    error_response(
+        StatusCode::BAD_REQUEST,
+        "invalid_request_error",
+        "streaming_not_supported",
+        "stream=true is not supported on this listener; use stream=false",
+    )
+}
+
+/// Invalid JSON or model field.
+fn invalid_body(message: &'static str) -> ConsumerHttpResponse {
+    error_response(
+        StatusCode::BAD_REQUEST,
+        "invalid_request_error",
+        "invalid_request",
+        message,
+    )
+}
+
+/// Selected upstream cannot serve the request.
+fn upstream_unavailable() -> ConsumerHttpResponse {
+    error_response(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "server_error",
+        "upstream_unavailable",
+        "the selected model is temporarily unavailable",
+    )
+}
+
+/// Upstream credential reference cannot be resolved safely.
+fn credential_unavailable() -> ConsumerHttpResponse {
+    error_response(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "server_error",
+        "upstream_credential_unavailable",
+        "the upstream credential is unavailable",
+    )
+}
+
+/// Convert an upstream response into the bounded consumer response.
+fn upstream_response(
+    response: &SubResponse,
+    consumer_secret: &[u8],
+    credential_token: Option<&[u8]>,
+) -> ConsumerHttpResponse {
+    let status = StatusCode::from_u16(response.status).unwrap_or(StatusCode::BAD_GATEWAY);
+    let mut headers = HeaderMap::new();
+    if let Some(content_type) = response.headers.get(header::CONTENT_TYPE) {
+        headers.insert(header::CONTENT_TYPE, content_type.clone());
+    }
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    let secrets: &[&[u8]] = match credential_token {
+        Some(token) => &[consumer_secret, token],
+        None => &[consumer_secret],
+    };
+    ConsumerHttpResponse {
+        status,
+        headers,
+        body: redact_secrets(&response.body, secrets),
+    }
+}
+
+/// Replace every occurrence of a known secret with a fixed marker.
+fn redact_secrets(body: &[u8], secrets: &[&[u8]]) -> Vec<u8> {
+    let mut redacted = Vec::with_capacity(body.len());
+    let mut position = 0;
+    'scan: while let Some(remaining) = body.get(position..) {
+        for secret in secrets {
+            if !secret.is_empty() && remaining.starts_with(secret) {
+                redacted.extend_from_slice(REDACTED);
+                position += secret.len();
+                continue 'scan;
+            }
+        }
+        let Some(byte) = body.get(position) else {
+            break;
+        };
+        redacted.push(*byte);
+        position += 1;
+    }
+    redacted
+}
+
+/// Map transport failures to a generic, secret-safe response.
+fn transport_error(error: &SubRequestError) -> ConsumerHttpResponse {
+    let (status, code, message, reason) = match error {
+        SubRequestError::DeadlineExceeded => (
+            StatusCode::GATEWAY_TIMEOUT,
+            "upstream_timeout",
+            "the upstream did not respond in time",
+            "deadline",
+        ),
+        SubRequestError::ResponseTooLarge { .. } => (
+            StatusCode::BAD_GATEWAY,
+            "upstream_response_too_large",
+            "the upstream response was too large",
+            "response_too_large",
+        ),
+        _ => (
+            StatusCode::BAD_GATEWAY,
+            "upstream_error",
+            "the upstream request failed",
+            "transport",
+        ),
+    };
+    tracing::warn!(reason, "consumer chat upstream request failed");
+    error_response(status, "server_error", code, message)
+}
+
 /// Route exists but the method is not supported.
-fn method_not_allowed() -> ConsumerHttpResponse {
+fn method_not_allowed(allow: &'static str) -> ConsumerHttpResponse {
     let mut response = error_response(
         StatusCode::METHOD_NOT_ALLOWED,
         "invalid_request_error",
         "method_not_allowed",
         "method is not allowed for this consumer route",
     );
-    response.headers.insert(header::ALLOW, HeaderValue::from_static("GET"));
+    response.headers.insert(header::ALLOW, HeaderValue::from_static(allow));
     response
 }
 

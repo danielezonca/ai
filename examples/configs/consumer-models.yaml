@@ -1,7 +1,10 @@
-# Authenticated consumer GET /v1/models on the AI-owned consumer listener.
+# Authenticated consumer API on the AI-owned listener:
+#   GET  /v1/models
+#   POST /v1/chat/completions (non-streaming)
 #
-# The listener shares the independent resource store with the admin API and
-# returns only models granted by the caller's subscription and AuthPolicy.
+# The listener shares the independent resource store with the admin API.
+# Model visibility and chat authorization use the caller's subscription and
+# AuthPolicy grants.
 #
 # Usage:
 #   export PRAXIS_AI_RESOURCE_DB='sqlite:///var/lib/praxis/resources.db?mode=rwc'
@@ -11,9 +14,17 @@
 #   praxis-ai -c examples/configs/consumer-models.yaml
 #   curl -sS http://127.0.0.1:9202/v1/models \
 #     -H "Authorization: Bearer $PRAXIS_AI_CONSUMER_KEY"
+#   curl -sS http://127.0.0.1:9202/v1/chat/completions \
+#     -H "Authorization: Bearer $PRAXIS_AI_CONSUMER_KEY" \
+#     -H 'Content-Type: application/json' \
+#     -d '{"model":"model-a","messages":[{"role":"user","content":"hi"}]}'
 #
 # The core listener stays on 127.0.0.1:8080. This vertical slice does not add
 # /v1/models or /v1/chat/completions to the proxy pipeline.
+#
+# The seeded upstream in examples/ai-consumer-seed.yaml is loopback, so the
+# local example permits private upstreams. Do not enable this for untrusted
+# networks or resource-defined public/private routing in production.
 
 admin:
   metrics_address: "127.0.0.1:9901"
@@ -33,3 +44,6 @@ filter_chains:
           - name: Content-Type
             value: application/json
         body: '{"error":{"code":"not_found","message":"use the consumer API listener"}}'
+
+insecure_options:
+  allow_private_upstreams: true

@@ -3,10 +3,12 @@
 
 //! Authenticated consumer API surface for the standalone gateway.
 //!
-//! This module currently serves `GET /v1/models` from the shared
-//! [`crate::resources::ResourceService`] snapshot. It is deliberately separate from the admin
-//! listener and from the core `:8080` consumer pipeline. Chat Completions and
-//! dynamic inference routing are not part of this module.
+//! This module serves `GET /v1/models` and buffered non-streaming
+//! `POST /v1/chat/completions` from the shared
+//! [`crate::resources::ResourceService`] snapshot. It is deliberately separate
+//! from the admin listener and from the core `:8080` consumer pipeline.
+//! Streaming responses and dynamic inference routing are not part of this
+//! module.
 
 pub mod config;
 pub mod http;

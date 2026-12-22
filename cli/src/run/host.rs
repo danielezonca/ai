@@ -63,18 +63,15 @@ pub(crate) fn start(
             "initialized.json exists but the resource store is missing or blank; restore the store or use a fresh state directory",
         ));
     }
-    if !initialized && !store_present {
-        run_initializer(state, &binary)?;
-    }
-
-    let mut child;
-    let pid;
 
     if let Some(record) = read_pid_record(state)
         && pid_record_is_live(&record, &state.root, &runtime)
     {
         let status = wait_until_ready(context, state, timeout)?;
         ensure_identity(&status, &runtime)?;
+        if !state.initialized_file().exists() {
+            write_initialized(context_name, state, &runtime)?;
+        }
         return Ok(report(
             context_name,
             &runtime,
@@ -88,16 +85,20 @@ pub(crate) fn start(
 
     let admin_free = loopback_port_is_free(runtime.ports.admin);
     let consumer_free = loopback_port_is_free(runtime.ports.consumer);
-    if admin_free && consumer_free {
-        let spawned = spawn_launcher(&state.root)?;
-        pid = spawned.id();
-        child = Some(spawned);
-    } else {
+    if !admin_free || !consumer_free {
         let status = probe_existing(context, state, &runtime)?;
-        let revision = status.revision;
-        return Ok(report(context_name, &runtime, state, true, None, revision, None));
+        if !state.initialized_file().exists() {
+            write_initialized(context_name, state, &runtime)?;
+        }
+        return Ok(report(context_name, &runtime, state, true, None, status.revision, None));
     }
 
+    if !initialized && !store_present {
+        run_initializer(state, &binary)?;
+    }
+    let spawned = spawn_launcher(&state.root)?;
+    let pid = spawned.id();
+    let mut child = Some(spawned);
     let status = match wait_until_ready(context, state, timeout) {
         Ok(status) => status,
         Err(error) => {
@@ -110,12 +111,7 @@ pub(crate) fn start(
         return Err(error);
     }
     if !state.initialized_file().exists() {
-        let marker = initialized_marker(
-            context_name,
-            &runtime,
-            state.data_dir().join("resources.db").display().to_string(),
-        )?;
-        write_json_atomic(&state.initialized_file(), &marker)?;
+        write_initialized(context_name, state, &runtime)?;
     }
     let record = read_pid_record(state)
         .ok_or_else(|| CliError::operational("the host launcher did not publish a PID record before serving"))?;
@@ -133,6 +129,16 @@ pub(crate) fn start(
         status.revision,
         if args.foreground { child.take() } else { None },
     ))
+}
+
+/// Write the initialized marker after a verified adoption.
+fn write_initialized(context_name: &str, state: &StatePaths, runtime: &RuntimeState) -> Result<()> {
+    let marker = initialized_marker(
+        context_name,
+        runtime,
+        state.data_dir().join("resources.db").display().to_string(),
+    )?;
+    write_json_atomic(&state.initialized_file(), &marker)
 }
 
 /// Run the internal host launcher: publish the PID record, then exec.

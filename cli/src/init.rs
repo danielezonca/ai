@@ -54,9 +54,16 @@ pub(crate) fn run(
     let context_name = resolve_context_name(args.context.as_deref(), requested_context)?;
     validate_context_name(&context_name)?;
     let mode = args.mode.unwrap_or_default();
-    let state_dir = resolve_state_dir(args, env, &context_name)?;
     let existing_file = store.load()?;
-    if let Some(existing) = existing_file.contexts.get(&context_name)
+    let existing_context = existing_file.contexts.get(&context_name);
+    let state_dir = match &args.state_dir {
+        Some(_) => resolve_state_dir(args, env, &context_name)?,
+        None => match existing_context.and_then(|context| context.state_dir.clone()) {
+            Some(state_dir) => state_dir,
+            None => resolve_state_dir(args, env, &context_name)?,
+        },
+    };
+    if let Some(existing) = existing_context
         && !args.force
         && existing.state_dir.as_ref() != Some(&state_dir)
     {

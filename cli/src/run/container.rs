@@ -64,6 +64,20 @@ pub(crate) fn start(
         .ok_or_else(|| CliError::operational("runtime.json is missing container metadata"))?;
     let engine = container.runtime.clone();
     let initialized = state.initialized_file().exists();
+
+    if let Some(inspect) = inspect_container(&engine, &container.name)? {
+        ensure_container_identity(&inspect, container)?;
+        if container_running(&inspect) {
+            let status = wait_until_ready(context, state, timeout)?;
+            ensure_ready_identity(&status, &runtime)?;
+            if !state.initialized_file().exists() {
+                let marker = initialized_marker(context_name, &runtime, format!("volume:{}", container.volume))?;
+                write_json_atomic(&state.initialized_file(), &marker)?;
+            }
+            return Ok(report(context_name, &runtime, container, true, status.revision));
+        }
+    }
+
     let volume_exists = volume_exists(&engine, &container.volume)?;
     if initialized && !volume_exists {
         return Err(CliError::operational(
@@ -73,7 +87,6 @@ pub(crate) fn start(
     if !volume_exists {
         run_checked(&engine, &["volume", "create", &container.volume])?;
     }
-
     let init_entries = archive_entries(state, !initialized)?;
     run_init_container(&engine, container, state, !initialized, &init_entries)?;
 
@@ -102,24 +115,50 @@ pub(crate) fn start(
             return Err(error);
         },
     };
-    if !status.has_identity(&runtime.tenant_id, &runtime.instance_id) {
+    if let Err(error) = ensure_ready_identity(&status, &runtime) {
         if started_here {
             stop_container(&engine, &container.name);
         }
-        return Err(CliError::operational(
-            "the container gateway identity does not match runtime.json; refusing to adopt it",
-        ));
+        return Err(error);
     }
     if !state.initialized_file().exists() {
         let marker = initialized_marker(context_name, &runtime, format!("volume:{}", container.volume))?;
         write_json_atomic(&state.initialized_file(), &marker)?;
     }
+    Ok(report(
+        context_name,
+        &runtime,
+        container,
+        already_running,
+        status.revision,
+    ))
+}
+
+/// Require the expected tenant/instance identity.
+fn ensure_ready_identity(status: &crate::status::StatusDocument, runtime: &RuntimeState) -> Result<()> {
+    if status.has_identity(&runtime.tenant_id, &runtime.instance_id) {
+        Ok(())
+    } else {
+        Err(CliError::operational(
+            "the container gateway identity does not match runtime.json; refusing to adopt it",
+        ))
+    }
+}
+
+/// Build the stable container run output.
+fn report(
+    context_name: &str,
+    runtime: &RuntimeState,
+    container: &crate::runtime::ContainerRuntime,
+    already_running: bool,
+    revision: Option<u64>,
+) -> RunReport {
     let value = json!({
         "context": context_name,
         "mode": "container",
         "ready": true,
         "already_running": already_running,
-        "revision": status.revision,
+        "revision": revision,
         "admin_url": runtime.admin_url(),
         "consumer_url": runtime.consumer_url(),
         "host": Value::Null,
@@ -130,7 +169,7 @@ pub(crate) fn start(
             "image": container.image,
         },
     });
-    Ok(RunReport { value, child: None })
+    RunReport { value, child: None }
 }
 
 /// Build the init/sync archive entries.

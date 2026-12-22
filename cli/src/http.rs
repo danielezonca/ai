@@ -159,12 +159,23 @@ impl fmt::Debug for ApiResponse {
     }
 }
 
-/// Blocking HTTP client bound to one context.
+/// Which configured origin a client targets.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ApiOrigin {
+    /// The admin API origin.
+    Admin,
+    /// The consumer API origin.
+    Consumer,
+}
+
+/// Blocking HTTP client bound to one context origin.
 pub struct HttpClient {
     /// Reqwest client built after provider installation.
     client: Client,
-    /// Normalized admin origin.
-    admin_base: Url,
+    /// Selected base origin.
+    base: Url,
+    /// Which logical API this client targets.
+    origin: ApiOrigin,
     /// Credential for admin requests.
     credential: Credential,
 }
@@ -172,14 +183,15 @@ pub struct HttpClient {
 impl fmt::Debug for HttpClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HttpClient")
-            .field("admin_base", &self.admin_base.as_str())
+            .field("base", &self.base.as_str())
+            .field("origin", &self.origin)
             .field("credential", &self.credential)
             .finish_non_exhaustive()
     }
 }
 
 impl HttpClient {
-    /// Build a client after validating transport and installing the provider.
+    /// Build an admin client after validating transport and installing the provider.
     ///
     /// # Errors
     ///
@@ -190,16 +202,47 @@ impl HttpClient {
         Self::with_provider(context, credential, &PraxisCryptoProvider)
     }
 
+    /// Build a client for the requested origin with a bounded request timeout.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error before constructing the client when the context has a
+    /// non-loopback cleartext origin, the provider is unavailable, or the CA
+    /// file is invalid.
+    pub fn with_timeout(
+        context: &Context,
+        credential: Credential,
+        origin: ApiOrigin,
+        timeout: Duration,
+    ) -> Result<Self> {
+        Self::build(context, credential, origin, timeout, &PraxisCryptoProvider)
+    }
+
     /// Build a client using an injected provider (for tests).
     fn with_provider(context: &Context, credential: Credential, provider: &impl CryptoProvider) -> Result<Self> {
+        Self::build(context, credential, ApiOrigin::Admin, REQUEST_TIMEOUT, provider)
+    }
+
+    /// Build one client after the transport and provider gates.
+    fn build(
+        context: &Context,
+        credential: Credential,
+        origin: ApiOrigin,
+        timeout: Duration,
+        provider: &impl CryptoProvider,
+    ) -> Result<Self> {
         context.validate_transport()?;
-        let admin_base =
-            Url::parse(&context.admin_url).map_err(|_error| CliError::operational("invalid admin URL in context"))?;
+        let raw = match origin {
+            ApiOrigin::Admin => &context.admin_url,
+            ApiOrigin::Consumer => &context.consumer_url,
+        };
+        let base = Url::parse(raw).map_err(|_error| CliError::operational("invalid API URL in context"))?;
         let ca_file = context.ca_file.clone();
-        let client = with_provider_then(provider, || build_client(ca_file.as_deref()))?;
+        let client = with_provider_then(provider, || build_client(ca_file.as_deref(), timeout))?;
         Ok(Self {
             client,
-            admin_base,
+            base,
+            origin,
             credential,
         })
     }
@@ -212,6 +255,45 @@ impl HttpClient {
     /// failures.
     pub fn get(&self, path: &str, query: &[(String, String)], extra_secret: Option<&str>) -> Result<ApiResponse> {
         self.request(reqwest::Method::GET, path, query, None, None, extra_secret)
+    }
+
+    /// Probe one path and return the HTTP status, including error statuses.
+    ///
+    /// A syntactically valid HTTP response of any status proves reachability.
+    /// The body is bounded and discarded without being parsed or echoed.
+    ///
+    /// # Errors
+    ///
+    /// Returns a bounded, non-secret error for transport or oversized-body
+    /// failures.
+    pub fn probe(&self, path: &str) -> Result<u16> {
+        let url = self.url(path, &[]);
+        let request = self.base_request(reqwest::Method::GET, url)?;
+        let secrets = self.redaction_values(None);
+        let response = request.send().map_err(|error| {
+            let message = error.without_url().to_string();
+            CliError::operational(format!(
+                "HTTP request failed: {}",
+                sanitize_server_text(&message, &secrets)
+            ))
+        })?;
+        let status = response.status().as_u16();
+        let mut bytes = Vec::new();
+        response
+            .take(MAX_RESPONSE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| {
+                CliError::operational(format!(
+                    "could not read HTTP response: {}",
+                    sanitize_server_text(&error.to_string(), &secrets)
+                ))
+            })?;
+        if bytes.len() as u64 > MAX_RESPONSE_BYTES {
+            return Err(CliError::operational(format!(
+                "HTTP response exceeded the {MAX_RESPONSE_BYTES} byte limit (HTTP {status})"
+            )));
+        }
+        Ok(status)
     }
 
     /// Perform an admin POST request with an optional JSON body and revision.
@@ -246,19 +328,7 @@ impl HttpClient {
         extra_secret: Option<&str>,
     ) -> Result<ApiResponse> {
         let url = self.url(path, query);
-        let mut request = self
-            .client
-            .request(method, url)
-            .header(header::ACCEPT, "application/json")
-            .header(header::CACHE_CONTROL, "no-store")
-            .header(header::USER_AGENT, USER_AGENT);
-        if let Some(token) = self.credential.secret() {
-            let header_text = Zeroizing::new(format!("Bearer {token}"));
-            let mut value = HeaderValue::from_str(header_text.as_str())
-                .map_err(|_error| CliError::operational("credential cannot be encoded as an HTTP header"))?;
-            value.set_sensitive(true);
-            request = request.header(header::AUTHORIZATION, value);
-        }
+        let mut request = self.base_request(method, url)?;
         if let Some(revision) = if_match {
             request = request.header(header::IF_MATCH, format!("\"{revision}\""));
         }
@@ -320,15 +390,33 @@ impl HttpClient {
         })
     }
 
+    /// Build a request with the stable headers and configured credential.
+    fn base_request(&self, method: reqwest::Method, url: Url) -> Result<reqwest::blocking::RequestBuilder> {
+        let mut request = self
+            .client
+            .request(method, url)
+            .header(header::ACCEPT, "application/json")
+            .header(header::CACHE_CONTROL, "no-store")
+            .header(header::USER_AGENT, USER_AGENT);
+        if let Some(token) = self.credential.secret() {
+            let header_text = Zeroizing::new(format!("Bearer {token}"));
+            let mut value = HeaderValue::from_str(header_text.as_str())
+                .map_err(|_error| CliError::operational("credential cannot be encoded as an HTTP header"))?;
+            value.set_sensitive(true);
+            request = request.header(header::AUTHORIZATION, value);
+        }
+        Ok(request)
+    }
+
     /// Redact credential and request-secret values from a JSON document.
     pub fn redact_json(&self, value: &mut Value, extra_secret: Option<&str>) {
         let secrets = self.redaction_values(extra_secret);
         crate::output::redact_json_secrets(value, &secrets);
     }
 
-    /// Build an absolute URL from the admin origin and request path.
+    /// Build an absolute URL from the selected origin and request path.
     fn url(&self, path: &str, query: &[(String, String)]) -> Url {
-        let mut url = self.admin_base.clone();
+        let mut url = self.base.clone();
         url.set_path(path);
         if query.is_empty() {
             url.set_query(None);
@@ -356,10 +444,10 @@ impl HttpClient {
 }
 
 /// Build the reqwest client after provider installation.
-fn build_client(ca_file: Option<&std::path::Path>) -> Result<Client> {
+fn build_client(ca_file: Option<&std::path::Path>, timeout: Duration) -> Result<Client> {
     let mut builder = ClientBuilder::new()
         .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(REQUEST_TIMEOUT)
+        .timeout(timeout)
         .redirect(redirect::Policy::none())
         .no_proxy()
         .use_rustls_tls();
@@ -393,9 +481,9 @@ fn http_error(status: u16, header_request_id: Option<&str>, body: &Value, secret
         .map(|value| sanitize_server_text(value, secrets));
 
     let mut rendered = format!("request failed (HTTP {status})");
-    if let Some(code) = code.filter(|code| !code.is_empty()) {
+    if let Some(value) = code.as_deref().filter(|code| !code.is_empty()) {
         rendered.push_str(": ");
-        rendered.push_str(&code);
+        rendered.push_str(value);
     }
     if let Some(message) = message.filter(|message| !message.is_empty()) {
         rendered.push_str(": ");
@@ -406,7 +494,7 @@ fn http_error(status: u16, header_request_id: Option<&str>, body: &Value, secret
         rendered.push_str(&request_id);
         rendered.push(')');
     }
-    CliError::operational(rendered)
+    CliError::operational_http(rendered, status, code)
 }
 
 #[cfg(test)]

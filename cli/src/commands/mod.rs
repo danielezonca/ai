@@ -3,9 +3,11 @@
 
 //! Command implementations.
 
+pub(crate) mod admin;
 pub(crate) mod catalog;
 pub(crate) mod config;
 pub(crate) mod keys;
+pub(crate) mod probe;
 pub(crate) mod reject;
 pub(crate) mod version;
 

@@ -7,6 +7,8 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 
+use crate::runtime::{RuntimeEngine, RuntimeMode};
+
 /// Top-level parser.
 #[derive(Clone, Debug, Parser)]
 #[command(
@@ -35,10 +37,6 @@ pub(crate) struct Cli {
 
 /// Supported and explicitly rejected commands.
 #[derive(Clone, Debug, Subcommand)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "clap command variants keep their parsed arguments inline"
-)]
 pub(crate) enum Command {
     /// Print CLI version information.
     Version,
@@ -58,21 +56,21 @@ pub(crate) enum Command {
     #[command(subcommand)]
     Audit(AuditCommand),
 
-    /// Generate standalone state (not implemented in this build).
-    #[command(hide = true)]
+    /// Generate standalone state without starting the gateway.
     Init(InitArgs),
-    /// Start the gateway (not implemented in this build).
-    #[command(hide = true)]
+    /// Start the gateway and wait for readiness.
     Run(RunArgs),
-    /// Wait for semantic readiness (not implemented in this build).
+    /// Wait for semantic readiness.
+    Ready(ReadyArgs),
+    /// Check admin and consumer listener reachability.
+    Health(HealthArgs),
+    /// Administrative bootstrap and administrator-key operations.
+    #[command(subcommand)]
+    Admin(AdminCommand),
+
+    /// Internal host launcher (hidden from the public command surface).
     #[command(hide = true)]
-    Ready(RawArgs),
-    /// Check listener reachability (not implemented in this build).
-    #[command(hide = true)]
-    Health(RawArgs),
-    /// Administrative bootstrap and key operations (not implemented in this build).
-    #[command(hide = true)]
-    Admin(RawArgs),
+    Launcher(LauncherArgs),
 
     /// Unsupported command captured for a targeted diagnostic.
     #[command(external_subcommand)]
@@ -276,34 +274,227 @@ pub(crate) struct AuditListArgs {
     pub(crate) target: Option<String>,
 }
 
-/// Arguments for the not-yet-implemented `init` command.
+/// Arguments for `praxis init`.
 #[derive(Clone, Debug, Default, Args)]
 pub(crate) struct InitArgs {
-    /// Context name.
+    /// Context name (defaults to `default`).
     pub(crate) context: Option<String>,
+    /// Execution mode.
+    #[arg(long, value_enum)]
+    pub(crate) mode: Option<RuntimeMode>,
+    /// State directory for this context.
+    #[arg(long, value_name = "DIR")]
+    pub(crate) state_dir: Option<PathBuf>,
+    /// Tenant identifier.
+    #[arg(long, default_value = "tenant-a")]
+    pub(crate) tenant_id: String,
+    /// Instance identifier.
+    #[arg(long, default_value = "gateway-a")]
+    pub(crate) instance_id: String,
+    /// Resource namespace.
+    #[arg(long, default_value = "ns")]
+    pub(crate) namespace: String,
+    /// Upstream hostname or host-gateway alias.
+    #[arg(long)]
+    pub(crate) upstream_host: Option<String>,
+    /// Upstream TCP port.
+    #[arg(long, default_value_t = 8000)]
+    pub(crate) upstream_port: u16,
+    /// Upstream token file to copy into managed state.
+    #[arg(long, value_name = "FILE")]
+    pub(crate) upstream_token_file: Option<PathBuf>,
+    /// Client-facing model id.
+    #[arg(long, default_value = "model-a")]
+    pub(crate) model_id: String,
+    /// Provider-facing target model.
+    #[arg(long, default_value = "provider/model-a")]
+    pub(crate) target_model: String,
+    /// Admin loopback port, or 0 to allocate one.
+    #[arg(long, default_value_t = 0)]
+    pub(crate) admin_port: u16,
+    /// Consumer loopback port, or 0 to allocate one.
+    #[arg(long, default_value_t = 0)]
+    pub(crate) consumer_port: u16,
+    /// Core placeholder loopback port, or 0 to allocate one.
+    #[arg(long, default_value_t = 0)]
+    pub(crate) core_port: u16,
+    /// Metrics loopback port, or 0 to allocate one.
+    #[arg(long, default_value_t = 0)]
+    pub(crate) metrics_port: u16,
+    /// Host server binary.
+    #[arg(long, value_name = "PRAXIS_AI")]
+    pub(crate) binary: Option<PathBuf>,
+    /// Container engine.
+    #[arg(long, value_enum, default_value_t = RuntimeEngine::Auto)]
+    pub(crate) runtime: RuntimeEngine,
+    /// Container image.
+    #[arg(long, value_name = "IMAGE")]
+    pub(crate) image: Option<String>,
+    /// Replace generated state when it exists and has not been initialized.
+    #[arg(long)]
+    pub(crate) force: bool,
     /// Rejected agentic quickstart flag.
     #[arg(long, hide = true)]
     pub(crate) agentic: bool,
 }
 
-/// Arguments for the not-yet-implemented `run` command.
+/// Arguments for `praxis run`.
 #[derive(Clone, Debug, Default, Args)]
 pub(crate) struct RunArgs {
+    /// Execution mode; must match the initialized state.
+    #[arg(long, value_enum)]
+    pub(crate) mode: Option<RuntimeMode>,
+    /// Host server binary.
+    #[arg(long, value_name = "PRAXIS_AI")]
+    pub(crate) binary: Option<PathBuf>,
+    /// Container engine.
+    #[arg(long, value_enum)]
+    pub(crate) runtime: Option<RuntimeEngine>,
+    /// Container image.
+    #[arg(long, value_name = "IMAGE")]
+    pub(crate) image: Option<String>,
+    /// Readiness timeout.
+    #[arg(long, default_value = "60s")]
+    pub(crate) timeout: String,
+    /// State-lock wait timeout.
+    #[arg(long, default_value = "10s")]
+    pub(crate) lock_timeout: String,
+    /// Keep the server attached to this terminal.
+    #[arg(long)]
+    pub(crate) foreground: bool,
+    /// Print the plan without changing state.
+    #[arg(long)]
+    pub(crate) dry_run: bool,
     /// Rejected arbitrary-config flag.
     #[arg(short = 'c', long = "config", hide = true)]
     pub(crate) config: Option<PathBuf>,
-    /// Requested mode captured for the not-implemented diagnostic.
-    #[arg(long, hide = true)]
-    pub(crate) mode: Option<String>,
 }
 
-/// Opaque arguments captured for commands that are recognized but not
-/// implemented in this build.
-#[derive(Clone, Debug, Default, Args)]
-pub(crate) struct RawArgs {
-    /// Captured arguments.
-    #[arg(value_name = "ARGS", num_args = 0.., allow_hyphen_values = true)]
-    pub(crate) args: Vec<String>,
+/// Arguments for `praxis ready`.
+#[derive(Clone, Debug, Args)]
+pub(crate) struct ReadyArgs {
+    /// Make exactly one status request.
+    #[arg(long)]
+    pub(crate) once: bool,
+    /// Maximum time to wait.
+    #[arg(long, default_value = "60s")]
+    pub(crate) timeout: String,
+    /// Poll interval.
+    #[arg(long, default_value = "250ms")]
+    pub(crate) interval: String,
+}
+
+impl Default for ReadyArgs {
+    fn default() -> Self {
+        Self {
+            once: false,
+            timeout: "60s".to_owned(),
+            interval: "250ms".to_owned(),
+        }
+    }
+}
+
+/// Arguments for `praxis health`.
+#[derive(Clone, Debug, Args)]
+pub(crate) struct HealthArgs {
+    /// Per-request timeout.
+    #[arg(long, default_value = "5s")]
+    pub(crate) timeout: String,
+}
+
+impl Default for HealthArgs {
+    fn default() -> Self {
+        Self {
+            timeout: "5s".to_owned(),
+        }
+    }
+}
+
+/// Administrative subcommands.
+#[derive(Clone, Debug, Subcommand)]
+pub(crate) enum AdminCommand {
+    /// Create the first administrator key from the one-time token.
+    Bootstrap(AdminBootstrapArgs),
+    /// Manage administrator keys.
+    #[command(subcommand)]
+    Keys(AdminKeysCommand),
+}
+
+/// Administrator-key subcommands.
+#[derive(Clone, Debug, Subcommand)]
+pub(crate) enum AdminKeysCommand {
+    /// List administrator-key metadata.
+    List,
+    /// Create an administrator key and write its one-time secret.
+    Create(AdminKeyCreateArgs),
+    /// Revoke an administrator key.
+    Revoke(AdminKeyRevokeArgs),
+    /// Unsupported admin-key subcommand captured for a diagnostic.
+    #[command(external_subcommand)]
+    External(Vec<String>),
+}
+
+/// Arguments for `praxis admin bootstrap`.
+#[derive(Clone, Debug, Args)]
+pub(crate) struct AdminBootstrapArgs {
+    /// Label for the first administrator key.
+    #[arg(long, default_value = "initial-admin")]
+    pub(crate) name: String,
+    /// One-time bootstrap token file (defaults to the context credential).
+    #[arg(long, value_name = "FILE")]
+    pub(crate) bootstrap_token_file: Option<PathBuf>,
+    /// Destination for the one-time admin key.
+    #[arg(long, value_name = "FILE")]
+    pub(crate) output: Option<PathBuf>,
+    /// State-lock wait timeout.
+    #[arg(long, default_value = "10s")]
+    pub(crate) lock_timeout: String,
+}
+
+impl Default for AdminBootstrapArgs {
+    fn default() -> Self {
+        Self {
+            name: "initial-admin".to_owned(),
+            bootstrap_token_file: None,
+            output: None,
+            lock_timeout: "10s".to_owned(),
+        }
+    }
+}
+
+/// Arguments for `praxis admin keys create`.
+#[derive(Clone, Debug, Args)]
+pub(crate) struct AdminKeyCreateArgs {
+    /// Human-readable key label.
+    #[arg(long)]
+    pub(crate) name: String,
+    /// Scope to grant (repeatable).
+    #[arg(long = "scope", value_name = "SCOPE")]
+    pub(crate) scopes: Vec<String>,
+    /// Absolute RFC 3339 expiry timestamp.
+    #[arg(long, value_name = "RFC3339")]
+    pub(crate) expires_at: Option<String>,
+    /// Destination for the one-time admin key.
+    #[arg(long, value_name = "FILE")]
+    pub(crate) output: PathBuf,
+}
+
+/// Arguments for `praxis admin keys revoke`.
+#[derive(Clone, Debug, Args)]
+pub(crate) struct AdminKeyRevokeArgs {
+    /// Public administrator key id.
+    pub(crate) id: String,
+    /// Optimistic revision (fetched when omitted).
+    #[arg(long, value_name = "N")]
+    pub(crate) revision: Option<u64>,
+}
+
+/// Arguments for the internal launcher.
+#[derive(Clone, Debug, Args)]
+pub(crate) struct LauncherArgs {
+    /// State directory containing `runtime.json`.
+    #[arg(long, value_name = "DIR")]
+    pub(crate) state_dir: PathBuf,
 }
 
 /// Parse and validate a page-size argument.

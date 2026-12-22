@@ -146,6 +146,48 @@ impl StatePaths {
         self.root.join("init")
     }
 
+    /// Runtime state file.
+    #[must_use]
+    pub fn runtime_file(&self) -> PathBuf {
+        self.root.join("runtime.json")
+    }
+
+    /// Initialized-store marker.
+    #[must_use]
+    pub fn initialized_file(&self) -> PathBuf {
+        self.root.join("initialized.json")
+    }
+
+    /// Bootstrap pending marker.
+    #[must_use]
+    pub fn bootstrap_pending_file(&self) -> PathBuf {
+        self.root.join("bootstrap-pending.json")
+    }
+
+    /// Kernel state lock file.
+    #[must_use]
+    pub fn run_lock(&self) -> PathBuf {
+        self.root.join("run.lock")
+    }
+
+    /// Launcher-written PID record.
+    #[must_use]
+    pub fn pid_file(&self) -> PathBuf {
+        self.run_dir().join("praxis-ai.pid")
+    }
+
+    /// Host server log.
+    #[must_use]
+    pub fn server_log(&self) -> PathBuf {
+        self.logs_dir().join("praxis-ai.log")
+    }
+
+    /// One-shot init log.
+    #[must_use]
+    pub fn init_log(&self) -> PathBuf {
+        self.logs_dir().join("init.log")
+    }
+
     /// Generated secret directory.
     #[must_use]
     pub fn secrets_dir(&self) -> PathBuf {
@@ -289,6 +331,16 @@ mod tests {
         let paths = StatePaths::for_context(&env, "demo").unwrap();
         assert_eq!(paths.root, PathBuf::from("/state/demo"));
         assert_eq!(paths.config_dir(), PathBuf::from("/state/demo/config"));
+        assert_eq!(paths.runtime_file(), PathBuf::from("/state/demo/runtime.json"));
+        assert_eq!(paths.initialized_file(), PathBuf::from("/state/demo/initialized.json"));
+        assert_eq!(
+            paths.bootstrap_pending_file(),
+            PathBuf::from("/state/demo/bootstrap-pending.json")
+        );
+        assert_eq!(paths.run_lock(), PathBuf::from("/state/demo/run.lock"));
+        assert_eq!(paths.pid_file(), PathBuf::from("/state/demo/run/praxis-ai.pid"));
+        assert_eq!(paths.server_log(), PathBuf::from("/state/demo/logs/praxis-ai.log"));
+        assert_eq!(paths.init_log(), PathBuf::from("/state/demo/logs/init.log"));
         assert_eq!(paths.init_dir(), PathBuf::from("/state/demo/init"));
         assert_eq!(paths.secrets_dir(), PathBuf::from("/state/demo/secrets"));
         assert_eq!(paths.credentials_dir(), PathBuf::from("/state/demo/credentials"));

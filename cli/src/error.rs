@@ -34,6 +34,10 @@ pub struct CliError {
     kind: ErrorKind,
     /// Rendered non-secret message.
     message: String,
+    /// HTTP status when this error came from a server response.
+    http_status: Option<u16>,
+    /// Stable server error code, when one was provided.
+    server_code: Option<String>,
 }
 
 impl CliError {
@@ -43,6 +47,8 @@ impl CliError {
         Self {
             kind: ErrorKind::Usage,
             message: message.into(),
+            http_status: None,
+            server_code: None,
         }
     }
 
@@ -52,6 +58,19 @@ impl CliError {
         Self {
             kind: ErrorKind::Operational,
             message: message.into(),
+            http_status: None,
+            server_code: None,
+        }
+    }
+
+    /// Build an operational error carrying non-secret HTTP metadata.
+    #[must_use]
+    pub fn operational_http(message: impl Into<String>, http_status: u16, server_code: Option<String>) -> Self {
+        Self {
+            kind: ErrorKind::Operational,
+            message: message.into(),
+            http_status: Some(http_status),
+            server_code,
         }
     }
 
@@ -59,6 +78,18 @@ impl CliError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         self.kind
+    }
+
+    /// HTTP status when the error came from a server response.
+    #[must_use]
+    pub const fn http_status(&self) -> Option<u16> {
+        self.http_status
+    }
+
+    /// Stable server error code, when one was provided.
+    #[must_use]
+    pub fn server_code(&self) -> Option<&str> {
+        self.server_code.as_deref()
     }
 
     /// Process exit code for this error.
@@ -82,6 +113,8 @@ impl fmt::Debug for CliError {
         f.debug_struct("CliError")
             .field("kind", &self.kind)
             .field("message", &self.message)
+            .field("http_status", &self.http_status)
+            .field("server_code", &self.server_code)
             .finish()
     }
 }

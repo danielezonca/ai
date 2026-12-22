@@ -22,7 +22,7 @@ mod validation;
 
 pub use admin::{
     AUDIT_RESULT_ALLOW, AUDIT_RESULT_DENY, AdminAuditEvent, AdminBootstrapState, AdminKey, AdminKeyStatus, AdminScope,
-    AdminState,
+    AdminState, AdminStatusResponse, BootstrapStatus, GatewayHydration,
 };
 pub use identity::{
     GatewayIdentity, Instance, InstanceId, InstanceIdentity, NamespacedId, ParseNamespacedIdError, Tenant, TenantId,

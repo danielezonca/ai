@@ -385,7 +385,12 @@ fn parent_directory(path: &Path) -> &Path {
 }
 
 /// Fsync a directory so a rename/link is durable.
-fn sync_directory(path: &Path) -> Result<()> {
+///
+/// # Errors
+///
+/// Returns an operational error when the directory cannot be opened or
+/// synced.
+pub fn sync_directory(path: &Path) -> Result<()> {
     File::open(path)
         .and_then(|directory| directory.sync_all())
         .map_err(|error| CliError::operational(format!("could not sync directory {}: {error}", path.display())))
@@ -407,6 +412,26 @@ pub fn require_owner_only_file(path: &Path) -> Result<()> {
         )));
     }
     check_owner_only(&metadata, path)
+}
+
+/// Remove a file and fsync its parent directory.
+///
+/// # Errors
+///
+/// Returns an operational error when the file cannot be removed or the parent
+/// cannot be synced. A missing file is treated as success.
+pub fn remove_file_durable(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => {},
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(CliError::operational(format!(
+                "could not remove {}: {error}",
+                path.display()
+            )));
+        },
+    }
+    sync_directory(parent_directory(path))
 }
 
 /// Create a file with `create_new` semantics and an owner-only mode.

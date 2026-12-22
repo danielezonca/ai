@@ -3745,11 +3745,13 @@ version = "0.15.1"
 dependencies = [
  "chrono",
  "clap",
+ "getrandom 0.3.4",
  "praxis-ai-gateway-types",
  "praxis-proxy-tls",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tempfile",
  "thiserror",
  "url",

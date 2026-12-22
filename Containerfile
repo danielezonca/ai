@@ -9,6 +9,12 @@ FROM rust:1.100-alpine3.24 AS builder
 # Published binaries exclude experimental Responses, agentic loops and stores.
 # Opt in with --build-arg PRAXIS_AI_FEATURES=full,openai-all,store-sqlite.
 ARG PRAXIS_AI_FEATURES=full
+# Release LTO can exceed small builder memory limits. Override these build
+# args (for example CARGO_PROFILE_RELEASE_LTO=false) for local builds.
+ARG CARGO_PROFILE_RELEASE_LTO=true
+ARG CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
+ENV CARGO_PROFILE_RELEASE_LTO=${CARGO_PROFILE_RELEASE_LTO} \
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS=${CARGO_PROFILE_RELEASE_CODEGEN_UNITS}
 
 # praxis-ai performs all of its cryptography in the system OpenSSL and links it
 # dynamically, so the musl target must not produce a static executable (the
@@ -35,10 +41,12 @@ COPY store/Cargo.toml ./store/Cargo.toml
 COPY store-lifecycle/Cargo.toml ./store-lifecycle/Cargo.toml
 COPY store-backends/Cargo.toml ./store-backends/Cargo.toml
 COPY apis/Cargo.toml ./apis/Cargo.toml
-# Cargo requires the sources for the explicit bench and test targets in
-# apis/Cargo.toml when loading the workspace, even with S3 disabled.
+COPY gateway-types/Cargo.toml ./gateway-types/Cargo.toml
+# Cargo requires the sources for explicit bench/test targets when loading the
+# workspace, even when they are not built.
 COPY apis/benches ./apis/benches
 COPY apis/tests/s3_file_store.rs ./apis/tests/s3_file_store.rs
+COPY gateway-types/tests ./gateway-types/tests
 COPY filters/Cargo.toml ./filters/Cargo.toml
 COPY server/Cargo.toml ./server/Cargo.toml
 COPY server/build_support/Cargo.toml ./server/build_support/Cargo.toml
@@ -61,16 +69,17 @@ COPY integrations/llmd/ext-proc/build.rs ./integrations/llmd/ext-proc/build.rs
 COPY integrations/llmd/ext-proc/proto ./integrations/llmd/ext-proc/proto
 
 # Strip workspace members not needed for the binary.
-RUN sed -i '/xtask/d; /tests\//d; /benchmarks/d' Cargo.toml
+RUN sed -i '/xtask/d; /tests\//d; /benchmarks/d; /"cli"/d' Cargo.toml
 
 # Create stub source files for the crates whose real source isn't
 # needed until after dependencies are cached.
 RUN mkdir -p store/src store-lifecycle/src store-backends/src \
-        apis/src filters/src server/src integrations/llmd/ext-proc/src \
+        apis/src gateway-types/src filters/src server/src integrations/llmd/ext-proc/src \
     && echo '//! stub' > store/src/lib.rs \
     && echo '//! stub' > store-lifecycle/src/lib.rs \
     && echo '//! stub' > store-backends/src/lib.rs \
     && echo '//! stub' > apis/src/lib.rs \
+    && echo '//! stub' > gateway-types/src/lib.rs \
     && echo '//! stub' > filters/src/lib.rs \
     && echo '//! stub' > server/src/lib.rs \
     && echo '//! stub' > integrations/llmd/ext-proc/src/lib.rs \
@@ -92,12 +101,13 @@ COPY store/src ./store/src
 COPY store-lifecycle/src ./store-lifecycle/src
 COPY store-backends/src ./store-backends/src
 COPY apis/src ./apis/src
+COPY gateway-types/src ./gateway-types/src
 COPY filters/src ./filters/src
 COPY server/src ./server/src
 COPY integrations/llmd/ext-proc/src ./integrations/llmd/ext-proc/src
 
 RUN find store/src store-lifecycle/src store-backends/src \
-        apis/src filters/src server/src integrations/llmd/ext-proc/src \
+        apis/src gateway-types/src filters/src server/src integrations/llmd/ext-proc/src \
     -name '*.rs' -exec touch {} +
 
 # ------------------------------------------------------------------------------
@@ -146,9 +156,6 @@ COPY --chown=root:root --chmod=0444 integrations/llmd/ext-proc/NOTICE \
 
 COPY --from=builder --chown=root:root --chmod=0555 \
     /usr/local/bin/praxis-ai /usr/local/bin/praxis-ai
-
-# Alias so tooling that invokes `praxis` can run this image.
-RUN ln -s praxis-ai /usr/local/bin/praxis
 
 USER praxis:praxis
 

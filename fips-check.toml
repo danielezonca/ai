@@ -5,11 +5,11 @@ package = "praxis-ai-proxy"
 features = "aws-sigv4-filter"
 
 [guards]
-source = ["apis", "filters", "server", "integrations", "store", "store-lifecycle", "store-backends"]
+source = ["apis", "filters", "server", "gateway-types", "integrations", "store", "store-lifecycle", "store-backends"]
 # llmd-ext-proc is outside the published FIPS profile. Its vendored-protox
 # feature bundles Protobuf tooling and trips the shared guard's vendored
 # pattern. The dependency graph also checks openssl-src on build edges.
-manifests = ["Cargo.toml", "apis", "filters", "server", "store", "store-lifecycle", "store-backends"]
+manifests = ["Cargo.toml", "apis", "filters", "server", "gateway-types", "store", "store-lifecycle", "store-backends"]
 build_files = ["Containerfile", "Containerfile.fips", "Makefile", ".github"]
 
 # The packages resolved together by make test-fips.

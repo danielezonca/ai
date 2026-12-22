@@ -96,6 +96,9 @@ FROM toolchain AS builder
 # (--locked) and the report stage can run `cargo fips-check`. The legal files
 # are for the runtime stage (Apache-2.0 section 4).
 COPY Cargo.toml Cargo.lock fips-check.toml LICENSE NOTICE ./
+# The host-only admin CLI is not part of the FIPS audited graph.
+RUN sed -i '/"cli"/d' Cargo.toml
+COPY gateway-types gateway-types
 COPY store store
 COPY store-lifecycle store-lifecycle
 COPY store-backends store-backends
@@ -209,9 +212,6 @@ COPY --from=builder --chown=root:root --chmod=0444 /src/integrations/llmd/ext-pr
 
 COPY --from=builder --chown=root:root --chmod=0555 \
     /fips/praxis-ai /usr/local/bin/praxis-ai
-
-# Alias so tooling that invokes `praxis` can run this image.
-RUN ln -s praxis-ai /usr/local/bin/praxis
 
 USER 1001:1001
 

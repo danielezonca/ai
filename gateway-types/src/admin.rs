@@ -12,7 +12,46 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use super::identity::{InstanceId, TenantId};
+use super::identity::{InstanceId, InstanceIdentity, TenantId};
+
+
+/// Hydration state for the standalone aggregate status route.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GatewayHydration {
+    /// The resource snapshot has not been published yet.
+    Hydrating,
+    /// The resource snapshot is published and current.
+    Ready,
+    /// Hydration or publication failed.
+    Failed,
+}
+
+/// Bootstrap state in the standalone aggregate status route.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BootstrapStatus {
+    /// Whether the one-time bootstrap credential has been consumed.
+    pub bootstrapped: bool,
+    /// Whether bootstrap is still available.
+    pub bootstrap_available: bool,
+}
+
+/// Aggregate status returned by `GET /admin/v1/status`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminStatusResponse {
+    /// Configured tenant/instance identity of the served store.
+    pub identity: InstanceIdentity,
+    /// Whether the gateway is semantically ready.
+    pub ready: bool,
+    /// Hydration state.
+    pub hydration: GatewayHydration,
+    /// Active published resource revision, or `None` before publication.
+    pub revision: Option<u64>,
+    /// Bootstrap state.
+    pub bootstrap: BootstrapStatus,
+}
 
 /// Scope required by an administrative route.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]

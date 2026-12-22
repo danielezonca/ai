@@ -3,12 +3,12 @@
 
 //! Standalone administration CLI for the Praxis AI gateway.
 //!
-//! This first slice provides version/context commands, secure context and
-//! credential storage, the bounded admin HTTP client, typed seed generation,
-//! and the consumer-key, model, subscription, and audit read surfaces. The
-//! `init`, `run`, and runtime supervisor modules are reserved for the
-//! lifecycle slice.
+//! It provides version/context commands, secure context and credential
+//! storage, the bounded admin HTTP client, typed init/seed generation,
+//! host/container supervision, readiness/health probes, bootstrap, and the
+//! consumer/admin key and catalog surfaces.
 
+pub mod bootstrap;
 pub mod context;
 pub mod error;
 pub mod http;
@@ -19,6 +19,7 @@ pub mod run;
 pub mod runtime;
 pub mod secure_fs;
 pub mod seed;
+pub mod status;
 
 mod args;
 mod commands;
@@ -31,7 +32,7 @@ use paths::{ConfigPaths, Env};
 
 use crate::{
     args::{AuditCommand, Cli, Command, KeysCommand, ModelsCommand, SubscriptionsCommand},
-    commands::{catalog, config, keys, reject, version},
+    commands::{admin, catalog, config, keys, probe, reject, version},
     context::ContextStore,
     error::{EXIT_FAILURE, EXIT_OK, EXIT_USAGE},
     http::ensure_crypto_provider,
@@ -80,6 +81,7 @@ where
 
 /// Dispatch one parsed command.
 #[expect(
+    clippy::large_stack_frames,
     clippy::too_many_lines,
     reason = "top-level dispatch keeps command-specific setup explicit"
 )]
@@ -134,11 +136,45 @@ fn dispatch(cli: Cli) -> Result<u8> {
             ensure_crypto_provider()?;
             catalog::audit(command, &context, output)
         },
-        Command::Init(args) => Err(reject::init(args.agentic)),
-        Command::Run(args) => Err(reject::run(args.config.is_some())),
-        Command::Ready(_) => Err(reject::not_implemented("ready")),
-        Command::Health(_) => Err(reject::not_implemented("health")),
-        Command::Admin(_) => Err(reject::not_implemented("admin")),
+        Command::Init(args) => {
+            let env = Env::from_process();
+            let store = ContextStore::new(ConfigPaths::resolve(cli.config_dir.as_deref(), &env)?);
+            init::run(&args, cli.context.as_deref(), &store, &env, output)
+        },
+        Command::Run(args) => {
+            if args.config.is_some() {
+                return Err(CliError::usage(
+                    "`praxis run -c/--config` is not supported; use the generated core config/state instead",
+                ));
+            }
+            let env = Env::from_process();
+            let store = ContextStore::new(ConfigPaths::resolve(cli.config_dir.as_deref(), &env)?);
+            let (context_name, context) = store.selected(cli.context.as_deref())?;
+            ensure_crypto_provider()?;
+            run::run(&args, &context_name, &context, &store, &env, output)
+        },
+        Command::Ready(args) => {
+            let env = Env::from_process();
+            let store = ContextStore::new(ConfigPaths::resolve(cli.config_dir.as_deref(), &env)?);
+            let (_context_name, context) = store.selected(cli.context.as_deref())?;
+            ensure_crypto_provider()?;
+            probe::ready(&args, &context, output)
+        },
+        Command::Health(args) => {
+            let env = Env::from_process();
+            let store = ContextStore::new(ConfigPaths::resolve(cli.config_dir.as_deref(), &env)?);
+            let (_context_name, context) = store.selected(cli.context.as_deref())?;
+            ensure_crypto_provider()?;
+            probe::health(&args, &context, output)
+        },
+        Command::Admin(command) => {
+            let env = Env::from_process();
+            let store = ContextStore::new(ConfigPaths::resolve(cli.config_dir.as_deref(), &env)?);
+            let (context_name, context) = store.selected(cli.context.as_deref())?;
+            ensure_crypto_provider()?;
+            admin::run(command, &context_name, &context, &store, &env, output)
+        },
+        Command::Launcher(args) => run::host::launcher(&args).map(|()| EXIT_OK),
         Command::External(args) => Err(reject::top_level(&args)),
     }
 }

@@ -75,32 +75,6 @@ pub(crate) fn audit(args: &[String]) -> CliError {
     ))
 }
 
-/// Reject the not-yet-implemented `init` command, including `--agentic`.
-#[must_use]
-pub(crate) fn init(agentic: bool) -> CliError {
-    if agentic {
-        CliError::usage("`praxis init --agentic` is not supported in the standalone demo")
-    } else {
-        CliError::usage("`praxis init` is not implemented in this build")
-    }
-}
-
-/// Reject the not-yet-implemented `run` command, including `-c/--config`.
-#[must_use]
-pub(crate) fn run(config: bool) -> CliError {
-    if config {
-        CliError::usage("`praxis run -c/--config` is not supported; use the generated core config/state instead")
-    } else {
-        CliError::usage("`praxis run` is not implemented in this build")
-    }
-}
-
-/// Reject a recognized but not-yet-implemented command.
-#[must_use]
-pub(crate) fn not_implemented(command: &str) -> CliError {
-    CliError::usage(format!("`praxis {command}` is not implemented in this build"))
-}
-
 #[cfg(test)]
 #[expect(clippy::allow_attributes, reason = "blanket test suppressions")]
 #[allow(clippy::unwrap_used, reason = "tests")]
@@ -123,13 +97,5 @@ mod tests {
         let create = subscriptions(&["create".to_owned(), "--token-limit".to_owned(), "10".to_owned()]).to_string();
         assert!(create.contains("subscriptions list"));
         assert!(create.contains("token limits"));
-    }
-
-    #[test]
-    fn init_and_run_have_specific_unsupported_flag_messages() {
-        assert!(init(true).to_string().contains("--agentic"));
-        assert!(init(false).to_string().contains("not implemented"));
-        assert!(run(true).to_string().contains("generated core config/state"));
-        assert!(run(false).to_string().contains("not implemented"));
     }
 }

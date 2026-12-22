@@ -18,7 +18,7 @@ pub mod service;
 pub use config::{AdminListenerConfig, admin_listener_config};
 pub use http::{AdminHttpApp, AdminHttpRequest, AdminHttpResponse, AdminRuntime};
 pub use runtime::register as register_admin_listener;
-pub use service::{AdminError, AdminPrincipal, AdminService};
+pub use service::{AdminError, AdminPrincipal, AdminService, BootstrapAdminKey, BootstrapResult};
 
 /// Environment variable selecting the admin listen address.
 pub const ADMIN_ADDR_ENV: &str = "PRAXIS_AI_ADMIN_ADDR";

@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use super::{
     DEFAULT_PAGE_LIMIT, MAX_ADMIN_BODY_BYTES, MAX_PAGE_LIMIT,
-    service::{AdminError, AdminPrincipal, AdminService, ApiKeyCreateSpec, ResourceCollection},
+    service::{AdminError, AdminPrincipal, AdminService, ApiKeyCreateSpec, BootstrapAdminKey, ResourceCollection},
 };
 
 /// Shared admin-service slot populated by the hydration background service.
@@ -184,6 +184,9 @@ impl AdminHttpApp {
                 .handle_bootstrap(&service, &request, route, &request_id, &action, &target)
                 .await;
         }
+        if route.first() == Some(&"status") {
+            return self.handle_status(&service, &request, route, &request_id).await;
+        }
 
         let required_scope = required_scope(&request.method, route);
         let principal = match self
@@ -231,35 +234,79 @@ impl AdminHttpApp {
                 },
             },
             Method::POST => {
-                if let Err(error) = service.check_mutation_available() {
-                    return error_for(error, request_id);
-                }
                 let spec: BootstrapSpec = match parse_optional_json(&request.body) {
                     Ok(spec) => spec,
                     Err(error) => return error_for(error, request_id),
+                };
+                let client_key = match (spec.key_id, spec.key_hash) {
+                    (Some(key_id), Some(key_hash)) => match BootstrapAdminKey::new(key_id, key_hash) {
+                        Ok(key) => Some(key),
+                        Err(error) => return error_for(error, request_id),
+                    },
+                    (None, None) => None,
+                    _ => {
+                        return error_for(
+                            invalid_query("key_pair", "key_id and key_hash must be supplied together"),
+                            request_id,
+                        );
+                    },
                 };
                 let expected = match expected_revision(&request.headers) {
                     Ok(expected) => expected,
                     Err(error) => return error_for(error, request_id),
                 };
-                match service.bootstrap(credential, request_id, spec.name, expected).await {
-                    Ok(created) => json_response(
-                        StatusCode::OK,
-                        json!({
-                            "revision": created.revision,
-                            "admin_key": created.metadata,
-                            "plaintext": created.plaintext,
-                        }),
-                        request_id,
-                    ),
+                match service
+                    .bootstrap_with_client_key(credential, request_id, spec.name, client_key, expected)
+                    .await
+                {
+                    Ok(result) => {
+                        let mut body = json!({
+                            "revision": result.revision,
+                            "admin_key": result.metadata,
+                        });
+                        if let Some(plaintext) = result.plaintext
+                            && let Some(object) = body.as_object_mut()
+                        {
+                            object.insert("plaintext".to_owned(), json!(plaintext));
+                        }
+                        json_response(StatusCode::OK, body, request_id)
+                    },
                     Err(error) => {
-                        self.audit_failure(service, "bootstrap", action, target, &error, request_id)
-                            .await;
+                        if !matches!(error, AdminError::AlreadyExists | AdminError::BootstrapKeyConflict) {
+                            self.audit_failure(service, "bootstrap", action, target, &error, request_id)
+                                .await;
+                        }
                         error_for(error, request_id)
                     },
                 }
             },
             _ => method_not_allowed(request_id, "GET, POST"),
+        }
+    }
+
+    /// Handle the aggregate status route without writing audit events.
+    async fn handle_status(
+        &self,
+        service: &Arc<AdminService>,
+        request: &AdminHttpRequest,
+        route: &[&str],
+        request_id: &str,
+    ) -> AdminHttpResponse {
+        if route != ["status"] {
+            return error_response(StatusCode::NOT_FOUND, &AdminError::NotFound, request_id);
+        }
+        if request.method != Method::GET {
+            return method_not_allowed(request_id, "GET");
+        }
+        let Some(credential) = bearer_token(&request.headers) else {
+            return error_response(StatusCode::UNAUTHORIZED, &AdminError::Unauthorized, request_id);
+        };
+        if let Err(error) = service.authorize_status(credential).await {
+            return error_for(error, request_id);
+        }
+        match service.status_snapshot().await {
+            Ok(value) => json_response(StatusCode::OK, value, request_id),
+            Err(error) => error_for(error, request_id),
         }
     }
 
@@ -904,6 +951,12 @@ struct BootstrapSpec {
     /// Optional label for the first admin key.
     #[serde(default)]
     name: Option<String>,
+    /// Optional public id for a client-generated admin key.
+    #[serde(default)]
+    key_id: Option<String>,
+    /// Optional verifier for a client-generated admin key.
+    #[serde(default)]
+    key_hash: Option<String>,
 }
 
 /// Admin-key creation request body.
@@ -1161,9 +1214,10 @@ fn error_for(error: AdminError, request_id: &str) -> AdminHttpResponse {
         AdminError::Unauthorized | AdminError::BootstrapInvalid => StatusCode::UNAUTHORIZED,
         AdminError::Forbidden { .. } => StatusCode::FORBIDDEN,
         AdminError::NotFound => StatusCode::NOT_FOUND,
-        AdminError::AlreadyExists | AdminError::AlreadyBootstrapped | AdminError::RevisionConflict { .. } => {
-            StatusCode::CONFLICT
-        },
+        AdminError::AlreadyExists
+        | AdminError::AlreadyBootstrapped
+        | AdminError::BootstrapKeyConflict
+        | AdminError::RevisionConflict { .. } => StatusCode::CONFLICT,
         AdminError::RevisionRequired => StatusCode::PRECONDITION_REQUIRED,
         AdminError::BodyTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         AdminError::Unavailable { .. } | AdminError::StoreUnavailable | AdminError::PublicationFailed => {
@@ -1663,5 +1717,398 @@ mod tests {
     fn admin_key_status_type_is_stable() {
         assert_eq!(AdminKeyStatus::default(), AdminKeyStatus::Active);
         assert_eq!(AdminScope::ResourcesRead.as_str(), "resources:read");
+    }
+    fn status_request(credential: &str) -> AdminHttpRequest {
+        AdminHttpRequest::new(Method::GET, "/admin/v1/status", Vec::new()).with_bearer(credential)
+    }
+
+    fn stored_admin_state(snapshot: &praxis_ai_store::ResourceSnapshot) -> AdminState {
+        let record = snapshot
+            .records
+            .iter()
+            .find(|record| record.key() == crate::resources::admin_state_key(&tenant(), &instance()))
+            .expect("admin state record");
+        serde_json::from_value(record.payload.clone()).expect("admin state")
+    }
+
+    fn audit_count(snapshot: &praxis_ai_store::ResourceSnapshot) -> usize {
+        snapshot
+            .records
+            .iter()
+            .filter(|record| record.kind == crate::resources::ADMIN_AUDIT_KIND)
+            .count()
+    }
+
+    async fn create_admin_key_with_scopes(app: &AdminHttpApp, root: &str, name: &str, scopes: Value) -> String {
+        let response = app
+            .handle(
+                AdminHttpRequest::new(
+                    Method::POST,
+                    "/admin/v1/admin-keys",
+                    serde_json::to_vec(&json!({"name": name, "scopes": scopes})).expect("body"),
+                )
+                .with_bearer(root),
+            )
+            .await;
+        assert_eq!(
+            response.status,
+            StatusCode::CREATED,
+            "{}",
+            String::from_utf8_lossy(&response.body)
+        );
+        json_body(&response)["plaintext"]
+            .as_str()
+            .expect("plaintext")
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn http_status_auth_shape_and_no_audit() {
+        let (app, _runtime, store) = app().await;
+        let before = store.read_snapshot().await.expect("snapshot").revision;
+        let response = app.handle(status_request(BOOTSTRAP)).await;
+        assert_eq!(
+            response.status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&response.body)
+        );
+        let body = json_body(&response);
+        let mut fields = body
+            .as_object()
+            .expect("status object")
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        fields.sort_unstable();
+        assert_eq!(
+            fields,
+            vec![
+                "bootstrap_consumed",
+                "checks",
+                "hydration",
+                "instance_id",
+                "ready",
+                "revision",
+                "server_version",
+                "status",
+                "tenant_id",
+            ]
+        );
+        assert_eq!(body["status"], "ok");
+        assert_eq!(body["server_version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(body["tenant_id"], TENANT);
+        assert_eq!(body["instance_id"], INSTANCE);
+        assert_eq!(body["hydration"], "ready");
+        assert_eq!(body["revision"], 1);
+        assert_eq!(body["ready"], true);
+        assert_eq!(body["bootstrap_consumed"], false);
+        assert!(body["checks"].is_object());
+        let after = store.read_snapshot().await.expect("snapshot").revision;
+        assert_eq!(before, after, "status must not mutate the store");
+
+        let missing = app
+            .handle(AdminHttpRequest::new(Method::GET, "/admin/v1/status", Vec::new()))
+            .await;
+        assert_eq!(missing.status, StatusCode::UNAUTHORIZED);
+        let malformed = app.handle(status_request("not-a-key")).await;
+        assert_eq!(malformed.status, StatusCode::UNAUTHORIZED);
+        let consumer = app.handle(status_request("sk-oai-key_secret")).await;
+        assert_eq!(consumer.status, StatusCode::UNAUTHORIZED);
+        let after_failures = store.read_snapshot().await.expect("snapshot").revision;
+        assert_eq!(before, after_failures, "status auth failures must not audit");
+        let method = app
+            .handle(AdminHttpRequest::new(Method::POST, "/admin/v1/status", Vec::new()).with_bearer(BOOTSTRAP))
+            .await;
+        assert_eq!(method.status, StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(
+            method.headers.get("allow").and_then(|value| value.to_str().ok()),
+            Some("GET")
+        );
+
+        let root = bootstrap_key(&app).await;
+        let after_bootstrap = store.read_snapshot().await.expect("snapshot").revision;
+        let consumed = app.handle(status_request(BOOTSTRAP)).await;
+        assert_eq!(consumed.status, StatusCode::UNAUTHORIZED);
+        let root_status = app.handle(status_request(&root)).await;
+        assert_eq!(root_status.status, StatusCode::OK);
+        assert_eq!(json_body(&root_status)["bootstrap_consumed"], true);
+        let after_status = store.read_snapshot().await.expect("snapshot").revision;
+        assert_eq!(after_bootstrap, after_status, "status must not write audit");
+
+        let reader = create_admin_key_with_scopes(&app, &root, "reader", json!(["resources:read"])).await;
+        let reader_status = app.handle(status_request(&reader)).await;
+        assert_eq!(reader_status.status, StatusCode::OK);
+        let reader_bootstrap = app
+            .handle(AdminHttpRequest::new(Method::GET, "/admin/v1/bootstrap", Vec::new()).with_bearer(&reader))
+            .await;
+        assert_eq!(reader_bootstrap.status, StatusCode::FORBIDDEN);
+
+        let auditor = create_admin_key_with_scopes(&app, &root, "auditor", json!(["audit:read"])).await;
+        let auditor_status = app.handle(status_request(&auditor)).await;
+        assert_eq!(auditor_status.status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn http_status_is_available_before_hydration_and_503_without_service() {
+        let resources = ResourceSet::new(tenant(), instance());
+        let mut admin_state = AdminState::new(
+            tenant(),
+            instance(),
+            super::super::crypto::hash_bootstrap_credential(BOOTSTRAP),
+            "2026-01-01T00:00:00Z",
+        );
+        admin_state.revision = 1;
+        let records = bootstrap_records(&resources, &admin_state).expect("records");
+        let store = Arc::new(InMemoryResourceStore::new());
+        store.bootstrap(&records).await.expect("bootstrap");
+        let store_trait: Arc<dyn ResourceStore> = store;
+        let service = Arc::new(ResourceService::new(config(), Arc::clone(&store_trait)));
+        let admin = Arc::new(AdminService::new(
+            Arc::clone(&service),
+            Arc::clone(&store_trait),
+            tenant(),
+            instance(),
+        ));
+        let runtime = Arc::new(AdminRuntime::default());
+        runtime.set_service(admin);
+        let app = AdminHttpApp::new(runtime);
+
+        let response = app.handle(status_request(BOOTSTRAP)).await;
+        assert_eq!(response.status, StatusCode::OK);
+        let body = json_body(&response);
+        assert_eq!(body["ready"], false);
+        assert_eq!(body["hydration"], "hydrating");
+        assert_eq!(body["revision"], Value::Null);
+        assert_eq!(body["bootstrap_consumed"], false);
+        assert_eq!(body["checks"]["snapshot"], "pending");
+
+        let mutation = app
+            .handle(
+                AdminHttpRequest::new(Method::POST, "/admin/v1/bootstrap", br#"{"name":"root"}"#.to_vec())
+                    .with_bearer(BOOTSTRAP),
+            )
+            .await;
+        assert_eq!(mutation.status, StatusCode::SERVICE_UNAVAILABLE);
+
+        let unavailable = AdminHttpApp::new(Arc::new(AdminRuntime::default()));
+        let response = unavailable.handle(status_request(BOOTSTRAP)).await;
+        assert_eq!(response.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(json_body(&response)["error"]["code"], "unavailable");
+    }
+
+    #[tokio::test]
+    async fn http_bootstrap_client_key_and_idempotent_retry() {
+        let (app, _runtime, store) = app().await;
+        let key_id = "0123456789ABCDEFGHIJ";
+        let secret = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
+        assert_eq!(key_id.len(), 20);
+        assert_eq!(secret.len(), 43);
+        let key_hash = super::super::crypto::hash_admin_key_parts(key_id, secret);
+        let request = |name: &str, id: &str, hash: &str| {
+            AdminHttpRequest::new(
+                Method::POST,
+                "/admin/v1/bootstrap",
+                serde_json::to_vec(&json!({"name": name, "key_id": id, "key_hash": hash})).expect("body"),
+            )
+            .with_bearer(BOOTSTRAP)
+        };
+
+        let response = app.handle(request("client-admin", key_id, &key_hash)).await;
+        assert_eq!(
+            response.status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&response.body)
+        );
+        let body = json_body(&response);
+        assert!(body.get("plaintext").is_none());
+        assert_eq!(body["admin_key"]["id"], key_id);
+        assert_eq!(body["admin_key"]["name"], "client-admin");
+        assert_eq!(body["admin_key"]["scopes"], json!(AdminScope::all()));
+        assert_eq!(body["revision"], 2);
+        let text = String::from_utf8_lossy(&response.body);
+        assert!(!text.contains(&key_hash));
+        assert!(!text.contains(secret));
+
+        let snapshot = store.read_snapshot().await.expect("snapshot");
+        let state = stored_admin_state(&snapshot);
+        assert!(state.bootstrap.consumed);
+        assert_eq!(state.bootstrap.admin_key_id.as_deref(), Some(key_id));
+        let stored = state.key(key_id).expect("stored key");
+        assert_eq!(stored.secret_hash, key_hash);
+        assert_eq!(state.admin_keys.len(), 1);
+        let after_first = snapshot.revision;
+        let audits = audit_count(&snapshot);
+
+        let retry = app.handle(request("renamed", key_id, &key_hash)).await;
+        assert_eq!(retry.status, StatusCode::OK);
+        assert_eq!(json_body(&retry), body, "replay must return the original metadata");
+        let retry_with_stale_revision = app
+            .handle(
+                AdminHttpRequest::new(
+                    Method::POST,
+                    "/admin/v1/bootstrap",
+                    serde_json::to_vec(&json!({
+                        "name": "renamed-again",
+                        "key_id": key_id,
+                        "key_hash": key_hash,
+                    }))
+                    .expect("body"),
+                )
+                .with_bearer(BOOTSTRAP)
+                .with_revision(1),
+            )
+            .await;
+        assert_eq!(retry_with_stale_revision.status, StatusCode::OK);
+        assert_eq!(json_body(&retry_with_stale_revision), body);
+        let snapshot = store.read_snapshot().await.expect("snapshot");
+        assert_eq!(snapshot.revision, after_first, "replay must not mutate");
+        assert_eq!(audit_count(&snapshot), audits, "replay must not audit");
+        assert_eq!(stored_admin_state(&snapshot).admin_keys.len(), 1);
+
+        let other_id = "JIHGFEDCBA0123456789";
+        assert_eq!(other_id.len(), 20);
+        let conflict = app.handle(request("other", other_id, &key_hash)).await;
+        assert_eq!(conflict.status, StatusCode::CONFLICT);
+        assert_eq!(json_body(&conflict)["error"]["code"], "bootstrap_key_conflict");
+        let snapshot = store.read_snapshot().await.expect("snapshot");
+        assert_eq!(snapshot.revision, after_first, "conflict must not mutate");
+        assert_eq!(audit_count(&snapshot), audits, "conflict must not audit");
+
+        let other_hash = "a".repeat(64);
+        let conflict_hash = app.handle(request("other", key_id, &other_hash)).await;
+        assert_eq!(conflict_hash.status, StatusCode::CONFLICT);
+        assert_eq!(json_body(&conflict_hash)["error"]["code"], "bootstrap_key_conflict");
+        let snapshot = store.read_snapshot().await.expect("snapshot");
+        assert_eq!(snapshot.revision, after_first);
+
+        let legacy_retry = app
+            .handle(
+                AdminHttpRequest::new(Method::POST, "/admin/v1/bootstrap", br#"{"name":"legacy"}"#.to_vec())
+                    .with_bearer(BOOTSTRAP),
+            )
+            .await;
+        assert_eq!(legacy_retry.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(json_body(&legacy_retry)["error"]["code"], "bootstrap_invalid");
+
+        let wrong_credential = app
+            .handle(
+                AdminHttpRequest::new(
+                    Method::POST,
+                    "/admin/v1/bootstrap",
+                    serde_json::to_vec(&json!({"name": "x", "key_id": key_id, "key_hash": key_hash})).expect("body"),
+                )
+                .with_bearer("wrong-bootstrap"),
+            )
+            .await;
+        assert_eq!(wrong_credential.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(json_body(&wrong_credential)["error"]["code"], "bootstrap_invalid");
+    }
+
+    #[tokio::test]
+    async fn http_bootstrap_client_key_validation_has_no_mutation() {
+        let (app, _runtime, store) = app().await;
+        let before = store.read_snapshot().await.expect("snapshot");
+        let valid_id = "0123456789ABCDEFGHIJ";
+        let valid_hash = "a".repeat(64);
+        let secret_marker = "client-secret-marker";
+        let bodies = vec![
+            json!({"key_id": valid_id}),
+            json!({"key_hash": valid_hash}),
+            json!({"key_id": "short", "key_hash": valid_hash}),
+            json!({"key_id": "0123456789ABCDEFGHI-", "key_hash": valid_hash}),
+            json!({"key_id": valid_id, "key_hash": "ABC"}),
+            json!({"key_id": valid_id, "key_hash": "A".repeat(64)}),
+            json!({"key_id": valid_id, "key_hash": valid_hash, "plaintext": secret_marker}),
+            json!({"key_id": valid_id, "key_hash": valid_hash, "key": secret_marker}),
+        ];
+        for body in bodies {
+            let response = app
+                .handle(
+                    AdminHttpRequest::new(
+                        Method::POST,
+                        "/admin/v1/bootstrap",
+                        serde_json::to_vec(&body).expect("body"),
+                    )
+                    .with_bearer(BOOTSTRAP),
+                )
+                .await;
+            assert_eq!(response.status, StatusCode::BAD_REQUEST, "{body}");
+            let text = String::from_utf8_lossy(&response.body);
+            assert!(!text.contains(secret_marker));
+        }
+        let after = store.read_snapshot().await.expect("snapshot");
+        assert_eq!(before.revision, after.revision);
+        let state = stored_admin_state(&after);
+        assert!(state.admin_keys.is_empty());
+        assert!(!state.bootstrap.consumed);
+    }
+
+    #[tokio::test]
+    async fn http_bootstrap_client_key_duplicate_id_conflicts_without_mutation() {
+        let key_id = "0123456789ABCDEFGHIJ";
+        let resources = ResourceSet::new(tenant(), instance());
+        let mut admin_state = AdminState::new(
+            tenant(),
+            instance(),
+            super::super::crypto::hash_bootstrap_credential(BOOTSTRAP),
+            "2026-01-01T00:00:00Z",
+        );
+        admin_state.revision = 1;
+        admin_state.admin_keys.push(praxis_ai_apis::gateway::AdminKey {
+            id: key_id.to_owned(),
+            secret_hash: "b".repeat(64),
+            name: "existing".to_owned(),
+            scopes: AdminScope::all().to_vec(),
+            status: AdminKeyStatus::Active,
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+            last_used_at: None,
+            expires_at: None,
+            revoked_at: None,
+            revision: 1,
+        });
+        let records = bootstrap_records(&resources, &admin_state).expect("records");
+        let store = Arc::new(InMemoryResourceStore::new());
+        store.bootstrap(&records).await.expect("bootstrap");
+        let store_trait: Arc<dyn ResourceStore> = store;
+        let service = Arc::new(
+            ResourceService::open_with_stores(config(), Arc::clone(&store_trait), Arc::clone(&store_trait))
+                .await
+                .expect("hydrate"),
+        );
+        let admin = Arc::new(AdminService::new(
+            service,
+            Arc::clone(&store_trait),
+            tenant(),
+            instance(),
+        ));
+        let runtime = Arc::new(AdminRuntime::default());
+        runtime.set_service(admin);
+        let app = AdminHttpApp::new(runtime);
+
+        let before = store_trait.read_snapshot().await.expect("snapshot").revision;
+        let response = app
+            .handle(
+                AdminHttpRequest::new(
+                    Method::POST,
+                    "/admin/v1/bootstrap",
+                    serde_json::to_vec(&json!({
+                        "name": "duplicate",
+                        "key_id": key_id,
+                        "key_hash": "a".repeat(64),
+                    }))
+                    .expect("body"),
+                )
+                .with_bearer(BOOTSTRAP),
+            )
+            .await;
+        assert_eq!(response.status, StatusCode::CONFLICT);
+        assert_eq!(json_body(&response)["error"]["code"], "already_exists");
+        let after = store_trait.read_snapshot().await.expect("snapshot").revision;
+        assert_eq!(before, after, "duplicate key id must not mutate");
+        let state = stored_admin_state(&store_trait.read_snapshot().await.expect("snapshot"));
+        assert_eq!(state.admin_keys.len(), 1);
+        assert!(!state.bootstrap.consumed);
     }
 }

@@ -11,9 +11,11 @@ part of either surface yet.
 
 - Every route requires an admin credential. The bootstrap route is the only
   exception: it requires the one-time bootstrap credential and can create only
-  the first admin key.
+  the first admin key. The aggregate status route also accepts that credential
+  while it is unconsumed.
 - Admin keys use the `padmin-{key_id}_{secret}` format. Consumer `sk-oai-`
   keys are not accepted, and admin keys are not accepted by consumer routes.
+  Consumer keys are rejected by the status route as well.
 - Only domain-separated SHA-256 verifiers are stored. Plaintext admin and
   consumer keys are returned once at creation and are never stored or logged.
 - Admin keys are bound to the configured tenant and instance. A request cannot
@@ -100,10 +102,37 @@ curl -sS -X POST http://127.0.0.1:9201/admin/v1/bootstrap \
 ```
 
 The response contains `plaintext` once. Store it in a secret manager. The
-bootstrap credential becomes invalid immediately; repeating the call fails.
+bootstrap credential becomes invalid immediately for every route except the
+idempotent same-key replay described below; repeating the legacy call fails.
 The first admin key receives all scopes. Keys created through
 `/admin/v1/admin-keys` may carry an optional RFC 3339 `expires_at`; expired
 keys are rejected with 401.
+
+A caller that must hold the only copy of the key can generate it locally and
+supply its public id and verifier instead:
+
+```console
+curl -sS -X POST http://127.0.0.1:9201/admin/v1/bootstrap \
+  -H "Authorization: Bearer $PRAXIS_AI_ADMIN_BOOTSTRAP_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"initial-admin","key_id":"0123456789ABCDEFGHIJ","key_hash":"<64 lowercase hex>"}'
+```
+
+`key_id` must be exactly 20 base62 characters. `key_hash` must be exactly 64
+lowercase hexadecimal characters and is the existing
+`hash_admin_key_parts(key_id, secret)` verifier. The server stores the pair as
+the normal `AdminKey.id` and `secret_hash` and never sees the secret. The
+response contains `revision` and `admin_key` metadata with no `plaintext`
+member. Supplying only one member, invalid encodings, or unknown fields is a
+400 with no mutation. A `key_id` already present in admin state is 409
+`already_exists`.
+
+After consumption, retrying the same bootstrap credential and the same
+`key_id`/`key_hash` pair returns the original metadata and bootstrap revision
+without a duplicate key or audit event. A different pair returns 409
+`bootstrap_key_conflict`. A retry without the pair remains 401
+`bootstrap_invalid`. This replay is non-mutating and does not grant status,
+bootstrap-GET, or any other route access.
 
 | Scope | Allows |
 |-------|--------|
@@ -120,6 +149,7 @@ credential or an admin key with `admin:keys`.
 | Resource | Routes |
 |----------|--------|
 | Bootstrap | `GET/POST /admin/v1/bootstrap` |
+| Status | `GET /admin/v1/status` |
 | Admin keys | `GET/POST /admin/v1/admin-keys`<br>`POST /admin/v1/admin-keys/{id}/revoke`<br>`DELETE /admin/v1/admin-keys/{id}` |
 | Upstreams | `GET/POST /admin/v1/upstreams`<br>`GET/PUT/DELETE /admin/v1/upstreams/{namespace}/{name}` |
 | Upstream credentials | `GET/POST /admin/v1/upstream-credentials`<br>`GET/PUT/DELETE /admin/v1/upstream-credentials/{namespace}/{name}` |
@@ -132,6 +162,47 @@ credential or an admin key with `admin:keys`.
 List routes accept `limit` (1–200, default 50) and an opaque `cursor`.
 Responses contain `items` and `next_cursor`. Audit additionally accepts exact
 `actor`, `action`, and `target` filters.
+
+### Status
+
+`GET /admin/v1/status` is the aggregate readiness probe used by the standalone
+CLI. It is available while ordinary mutations are gated, and it never writes
+an audit event. Authorization is a dedicated path: the valid **unconsumed**
+bootstrap credential or an active admin key with `resources:read`. A consumed
+bootstrap credential receives 401; it is not a recovery credential. A key
+without `resources:read` receives 403.
+
+```json
+{
+  "status": "ok",
+  "server_version": "0.15.1",
+  "tenant_id": "tenant-a",
+  "instance_id": "gateway-a",
+  "hydration": "ready",
+  "revision": 7,
+  "ready": true,
+  "bootstrap_consumed": false,
+  "checks": {
+    "store": "ok",
+    "snapshot": "ok",
+    "bootstrap": "available"
+  }
+}
+```
+
+`status` is `ok` whenever the admin service can produce the document.
+`server_version` is the server package version. `tenant_id` and `instance_id`
+are the configured identity of the store being served. `hydration` is
+`hydrating`, `ready`, or `failed`; `revision` is the active published resource
+revision or `null` before the first publication. `ready` is true exactly when
+hydration is `ready` and a revision is present. `bootstrap_consumed` reports
+global bootstrap state. `checks.store` is `ok` when committed admin state is
+readable, `checks.snapshot` is `ok`, `pending`, or `failed`, and
+`checks.bootstrap` is `available` or `consumed`.
+
+If the admin service or store cannot be opened or read, the route returns the
+existing JSON 503 error envelope rather than fabricated readiness. Methods
+other than GET return 405 with `Allow: GET`.
 
 ### Revisions
 
@@ -179,7 +250,7 @@ a plaintext `value` member for an upstream credential.
 | 401 | Missing, malformed, unknown, revoked, or consumed credential |
 | 403 | Authenticated key lacks the route scope |
 | 404 | Resource or route not found |
-| 409 | Duplicate identity or optimistic revision conflict |
+| 409 | Duplicate identity, optimistic revision conflict, or `bootstrap_key_conflict` |
 | 413 | Request body exceeds 64 KiB |
 | 428 | Required `If-Match` revision missing |
 | 503 | Store unavailable, hydration incomplete, or committed revision not yet published |

@@ -328,6 +328,7 @@ async fn bearer_and_x_api_key_authenticate() {
     assert_eq!(first["object"], "model");
     assert_eq!(first["created"], 0);
     assert_eq!(first["owned_by"], "praxis");
+    assert_eq!(first["ready"], true);
     let mut fields = first
         .as_object()
         .expect("model object")
@@ -335,7 +336,7 @@ async fn bearer_and_x_api_key_authenticate() {
         .map(String::as_str)
         .collect::<Vec<_>>();
     fields.sort_unstable();
-    assert_eq!(fields, vec!["created", "id", "object", "owned_by"]);
+    assert_eq!(fields, vec!["created", "id", "object", "owned_by", "ready"]);
 
     let x_api_key = app
         .handle(ConsumerHttpRequest::new(Method::GET, "/v1/models/").with_api_key(KEY))

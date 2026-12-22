@@ -120,7 +120,7 @@ fn boot_server(
     let _cert_shutdowns = register_protocols(&mut server, &config, &state.pipelines);
     register_admin_endpoints(&mut server, &config, health_registry, &state.kv_stores);
     #[cfg(feature = "store-sqlite")]
-    register_ai_admin_listener(&mut server);
+    register_ai_resource_listeners(&mut server);
     // Seed after the Prometheus recorder is installed so zero-valued attempt
     // series appear on `/metrics` before any NeMo traffic.
     praxis_ai_filters::seed_guardrail_callout_metrics();
@@ -356,13 +356,50 @@ fn register_admin_endpoints(
     }
 }
 
-/// Register the AI admin listener when the independent resource store is configured.
+/// Register the AI admin and consumer listeners when the independent resource
+/// store is configured.
+///
+/// Both listeners share one [`crate::runtime::ResourceRuntime`] and one
+/// hydration service, so admin mutations are immediately visible to consumer
+/// reads. The core `:8080` listener and its pipelines are untouched.
 #[cfg(feature = "store-sqlite")]
-fn register_ai_admin_listener(server: &mut PingoraServerRuntime) {
-    match crate::admin::admin_listener_config() {
-        Ok(Some(config)) => crate::admin::register_admin_listener(server, &config),
-        Ok(None) => {},
+#[expect(
+    clippy::too_many_lines,
+    reason = "admin and consumer listeners share one hydration runtime"
+)]
+fn register_ai_resource_listeners(server: &mut PingoraServerRuntime) {
+    let admin_config = match crate::admin::admin_listener_config() {
+        Ok(config) => config,
         Err(error) => fatal(&error),
+    };
+    let consumer_config = match crate::consumer::consumer_listener_config() {
+        Ok(config) => config,
+        Err(error) => fatal(&error),
+    };
+    if admin_config.is_none() && consumer_config.is_none() {
+        return;
+    }
+    let Some(resource) = admin_config
+        .as_ref()
+        .map(|config| config.resource.clone())
+        .or_else(|| consumer_config.as_ref().map(|config| config.resource.clone()))
+    else {
+        return;
+    };
+
+    let resources = Arc::new(crate::runtime::ResourceRuntime::new());
+    let admin_runtime = Arc::new(crate::admin::AdminRuntime::default());
+    crate::runtime::register_resource_hydration(
+        server,
+        resource,
+        Arc::clone(&resources),
+        admin_config.as_ref().map(|_config| Arc::clone(&admin_runtime)),
+    );
+    if let Some(config) = &admin_config {
+        crate::admin::register_admin_listener(server, config, Arc::clone(&admin_runtime));
+    }
+    if let Some(config) = &consumer_config {
+        crate::consumer::register_consumer_listener(server, config, Arc::clone(&resources));
     }
 }
 

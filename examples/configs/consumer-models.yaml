@@ -1,0 +1,35 @@
+# Authenticated consumer GET /v1/models on the AI-owned consumer listener.
+#
+# The listener shares the independent resource store with the admin API and
+# returns only models granted by the caller's subscription and AuthPolicy.
+#
+# Usage:
+#   export PRAXIS_AI_RESOURCE_DB='sqlite:///var/lib/praxis/resources.db?mode=rwc'
+#   export PRAXIS_AI_TENANT_ID='tenant-a'
+#   export PRAXIS_AI_INSTANCE_ID='gateway-a'
+#   export PRAXIS_AI_CONSUMER_ADDR='127.0.0.1:9202'
+#   praxis-ai -c examples/configs/consumer-models.yaml
+#   curl -sS http://127.0.0.1:9202/v1/models \
+#     -H "Authorization: Bearer $PRAXIS_AI_CONSUMER_KEY"
+#
+# The core listener stays on 127.0.0.1:8080. This vertical slice does not add
+# /v1/models or /v1/chat/completions to the proxy pipeline.
+
+admin:
+  metrics_address: "127.0.0.1:9901"
+
+listeners:
+  - name: default
+    address: "127.0.0.1:8080"
+    filter_chains:
+      - consumer-models-placeholder
+
+filter_chains:
+  - name: consumer-models-placeholder
+    filters:
+      - filter: static_response
+        status: 404
+        headers:
+          - name: Content-Type
+            value: application/json
+        body: '{"error":{"code":"not_found","message":"use the consumer API listener"}}'

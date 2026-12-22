@@ -47,6 +47,8 @@ apply to all of them.
   [retained-payload budget](architecture/responses-retained-payload.md).
 - [Standalone admin API](architecture/admin-api.md): bootstrap, scoped admin
   keys, tenant-scoped resource CRUD, and audit.
+- [Consumer Models API](architecture/consumer-api.md): authenticated
+  `GET /v1/models` on the dedicated consumer listener.
 - [OpenTelemetry](architecture/opentelemetry.md).
 - [Cryptographic inventory](architecture/cryptographic-inventory.md) and
   [PostgreSQL cryptographic boundary](architecture/postgres-cryptographic-boundary.md).

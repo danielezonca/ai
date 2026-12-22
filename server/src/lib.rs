@@ -5,6 +5,8 @@
 
 #[cfg(feature = "store-sqlite")]
 pub mod admin;
+#[cfg(feature = "store-sqlite")]
+pub mod consumer;
 mod fd_limit;
 #[cfg(any(feature = "openai-mcp-tools", feature = "anthropic-mcp-connector-filter"))]
 mod mcp_request_named;
@@ -15,6 +17,8 @@ pub mod readiness;
 pub(crate) mod reaper;
 pub(crate) mod reload;
 pub mod resources;
+#[cfg(feature = "store-sqlite")]
+pub mod runtime;
 mod server;
 #[cfg(feature = "_store-backend")]
 pub mod store_provision;

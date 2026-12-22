@@ -27,6 +27,29 @@ pub struct AdminListenerConfig {
     pub resource: ResourceServiceConfig,
 }
 
+/// Resolve the shared resource-service configuration from the environment.
+///
+/// Returns `Ok(None)` when no resource database is configured. Tenant and
+/// instance identity are required whenever the database is set.
+///
+/// # Errors
+///
+/// Returns a non-secret configuration message when a required identity is
+/// missing.
+pub(crate) fn resource_service_config_from_env() -> Result<Option<ResourceServiceConfig>, String> {
+    let Some(database_url) = non_empty_env(RESOURCE_DB_ENV) else {
+        return Ok(None);
+    };
+    let tenant_id = non_empty_env(TENANT_ID_ENV)
+        .ok_or_else(|| format!("{TENANT_ID_ENV} is required when {RESOURCE_DB_ENV} is set"))?;
+    let instance_id = non_empty_env(INSTANCE_ID_ENV)
+        .ok_or_else(|| format!("{INSTANCE_ID_ENV} is required when {RESOURCE_DB_ENV} is set"))?;
+    let table_prefix = non_empty_env(TABLE_PREFIX_ENV).unwrap_or_else(|| DEFAULT_RESOURCE_TABLE_PREFIX.to_owned());
+    Ok(Some(
+        ResourceServiceConfig::new(database_url, tenant_id, instance_id).with_table_prefix(table_prefix),
+    ))
+}
+
 /// Resolve admin listener configuration from the process environment.
 ///
 /// Returns `Ok(None)` when no resource database is configured, or when
@@ -38,18 +61,16 @@ pub struct AdminListenerConfig {
 /// Returns a non-secret configuration message when an address, boolean, or
 /// required identity is invalid.
 pub fn admin_listener_config() -> Result<Option<AdminListenerConfig>, String> {
-    let Some(database_url) = non_empty_env(RESOURCE_DB_ENV) else {
+    if non_empty_env(RESOURCE_DB_ENV).is_none() {
         return Ok(None);
-    };
+    }
     let listen_addr = non_empty_env(ADMIN_ADDR_ENV).unwrap_or_else(|| DEFAULT_ADMIN_ADDR.to_owned());
     if listen_addr.eq_ignore_ascii_case("off") {
         return Ok(None);
     }
-    let tenant_id = non_empty_env(TENANT_ID_ENV)
-        .ok_or_else(|| format!("{TENANT_ID_ENV} is required when {RESOURCE_DB_ENV} is set"))?;
-    let instance_id = non_empty_env(INSTANCE_ID_ENV)
-        .ok_or_else(|| format!("{INSTANCE_ID_ENV} is required when {RESOURCE_DB_ENV} is set"))?;
-    let table_prefix = non_empty_env(TABLE_PREFIX_ENV).unwrap_or_else(|| DEFAULT_RESOURCE_TABLE_PREFIX.to_owned());
+    let Some(resource) = resource_service_config_from_env()? else {
+        return Ok(None);
+    };
 
     let address: SocketAddr = listen_addr
         .parse()
@@ -61,7 +82,6 @@ pub fn admin_listener_config() -> Result<Option<AdminListenerConfig>, String> {
         ));
     }
 
-    let resource = ResourceServiceConfig::new(database_url, tenant_id, instance_id).with_table_prefix(table_prefix);
     Ok(Some(AdminListenerConfig { listen_addr, resource }))
 }
 

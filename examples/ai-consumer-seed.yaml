@@ -1,0 +1,55 @@
+# Consumer model-list seed for the AI-owned /v1/models endpoint.
+#
+# Mount the consumer key at the referenced path, then initialize with:
+#   PRAXIS_AI_ADMIN_BOOTSTRAP_TOKEN=... \
+#     praxis-ai --init-resources examples/ai-consumer-seed.yaml \
+#       --resource-db 'sqlite:///var/lib/praxis/resources.db?mode=rwc'
+#
+# The key file must contain one sk-oai-{key_id}_{secret} value. Only its
+# MaaS-compatible SHA-256 verifier is persisted.
+
+tenant_id: tenant-a
+instance_id: gateway-a
+upstreams:
+  - id: ns/local
+    tenant_id: tenant-a
+    endpoint:
+      host: 127.0.0.1
+      port: 8080
+    credential: ns/local-credential
+upstream_credentials:
+  - id: ns/local-credential
+    tenant_id: tenant-a
+    display_name: Local provider credential
+    source:
+      env_var: LOCAL_UPSTREAM_TOKEN
+    header_name: Authorization
+auth_policies:
+  - id: ns/standard
+    tenant_id: tenant-a
+    users: [alice]
+    model_refs: [ns/model-a]
+models:
+  - id: ns/model-a
+    tenant_id: tenant-a
+    model_id: model-a
+    aliases: [model-a-alias]
+    upstream: ns/local
+    target_model: provider/model-a
+    api_format: openai
+    auth_policy: ns/standard
+subscriptions:
+  - id: ns/sub-a
+    tenant_id: tenant-a
+    owner:
+      users: [alice]
+    model_refs: [ns/model-a]
+    auth_policy: ns/standard
+api_keys:
+  - id: key-a
+    tenant_id: tenant-a
+    username: alice
+    groups: [ml]
+    subscription: sub-a
+    source:
+      file: /var/run/secrets/key-a

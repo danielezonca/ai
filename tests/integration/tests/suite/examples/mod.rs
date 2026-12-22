@@ -39,6 +39,7 @@ mod client_tool_compat_chat_completions;
 #[cfg(all(feature = "openai-compact", feature = "openai-file-resolve-filter"))]
 #[cfg(feature = "store-sqlite")]
 mod compact;
+mod consumer_models;
 mod credential_injection;
 mod decisions;
 mod error_envelope_conformance;

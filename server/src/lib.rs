@@ -3,6 +3,8 @@
 
 //! Server bootstrap for Praxis AI.
 
+#[cfg(feature = "store-sqlite")]
+pub mod admin;
 mod fd_limit;
 #[cfg(any(feature = "openai-mcp-tools", feature = "anthropic-mcp-connector-filter"))]
 mod mcp_request_named;

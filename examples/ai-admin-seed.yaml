@@ -1,0 +1,18 @@
+# Minimal standalone admin bootstrap seed.
+#
+# Initialize with:
+#   PRAXIS_AI_ADMIN_BOOTSTRAP_TOKEN=... \
+#     praxis-ai --init-resources examples/ai-admin-seed.yaml \
+#       --resource-db 'sqlite:///var/lib/praxis/resources.db?mode=rwc'
+#
+# The one-time token is stored only as a domain-separated hash. Use the admin
+# API to create upstreams, models, subscriptions, and consumer API keys.
+
+tenant_id: tenant-a
+instance_id: gateway-a
+upstreams: []
+upstream_credentials: []
+auth_policies: []
+models: []
+subscriptions: []
+api_keys: []

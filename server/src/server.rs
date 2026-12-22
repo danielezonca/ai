@@ -119,6 +119,8 @@ fn boot_server(
     let mut server = PingoraServerRuntime::new(&config);
     let _cert_shutdowns = register_protocols(&mut server, &config, &state.pipelines);
     register_admin_endpoints(&mut server, &config, health_registry, &state.kv_stores);
+    #[cfg(feature = "store-sqlite")]
+    register_ai_admin_listener(&mut server);
     // Seed after the Prometheus recorder is installed so zero-valued attempt
     // series appear on `/metrics` before any NeMo traffic.
     praxis_ai_filters::seed_guardrail_callout_metrics();
@@ -351,6 +353,16 @@ fn register_admin_endpoints(
             config.admin.verbose,
             None,
         );
+    }
+}
+
+/// Register the AI admin listener when the independent resource store is configured.
+#[cfg(feature = "store-sqlite")]
+fn register_ai_admin_listener(server: &mut PingoraServerRuntime) {
+    match crate::admin::admin_listener_config() {
+        Ok(Some(config)) => crate::admin::register_admin_listener(server, &config),
+        Ok(None) => {},
+        Err(error) => fatal(&error),
     }
 }
 

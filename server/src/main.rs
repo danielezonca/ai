@@ -62,6 +62,21 @@ struct Cli {
         requires = "init_resources"
     )]
     resource_db: Option<String>,
+
+    /// File containing the one-time admin bootstrap credential.
+    #[cfg(feature = "store-sqlite")]
+    #[arg(
+        long = "admin-bootstrap-file",
+        value_name = "FILE",
+        requires = "init_resources",
+        conflicts_with = "admin_bootstrap_env"
+    )]
+    admin_bootstrap_file: Option<String>,
+
+    /// Environment variable holding the one-time admin bootstrap credential.
+    #[cfg(feature = "store-sqlite")]
+    #[arg(long = "admin-bootstrap-env", value_name = "VAR", requires = "init_resources")]
+    admin_bootstrap_env: Option<String>,
 }
 
 // -----------------------------------------------------------------------------
@@ -70,6 +85,7 @@ struct Cli {
 
 /// Entry point.
 #[expect(clippy::print_stderr, reason = "fatal error output")]
+#[expect(clippy::too_many_lines, reason = "CLI dispatch is intentionally linear")]
 fn main() {
     // Before anything that might build a TLS config. `--validate` and `--dump`
     // return without reaching `run_server`, and both construct a sub-request
@@ -97,7 +113,12 @@ fn main() {
     }
 
     #[cfg(feature = "store-sqlite")]
-    if initialize_resources_if_requested(cli.init_resources.as_deref(), cli.resource_db.as_deref()) {
+    if initialize_resources_if_requested(
+        cli.init_resources.as_deref(),
+        cli.resource_db.as_deref(),
+        cli.admin_bootstrap_file.as_deref(),
+        cli.admin_bootstrap_env.as_deref(),
+    ) {
         return;
     }
 
@@ -116,9 +137,20 @@ fn main() {
     clippy::print_stderr,
     reason = "CLI bootstrap failures exit with distinct status codes"
 )]
-fn initialize_resources_if_requested(init_resources: Option<&str>, resource_db: Option<&str>) -> bool {
+fn initialize_resources_if_requested(
+    init_resources: Option<&str>,
+    resource_db: Option<&str>,
+    admin_bootstrap_file: Option<&str>,
+    admin_bootstrap_env: Option<&str>,
+) -> bool {
     let Some(seed_path) = init_resources else {
         return false;
+    };
+    let bootstrap_credential = match admin_bootstrap_file {
+        Some(path) => praxis_ai_apis::gateway::SecretSource::file(path),
+        None => praxis_ai_apis::gateway::SecretSource::env_var(
+            admin_bootstrap_env.unwrap_or(praxis_ai::resources::ADMIN_BOOTSTRAP_ENV),
+        ),
     };
     let database_url = resource_db
         .map(str::to_owned)
@@ -127,7 +159,7 @@ fn initialize_resources_if_requested(init_resources: Option<&str>, resource_db: 
             eprintln!("--init-resources requires --resource-db <URL> or PRAXIS_AI_RESOURCE_DB");
             std::process::exit(2);
         });
-    if let Err(error) = run_init_resources(seed_path, &database_url) {
+    if let Err(error) = run_init_resources(seed_path, &database_url, bootstrap_credential) {
         eprintln!("resource initialization failed: {error}");
         std::process::exit(1);
     }
@@ -137,20 +169,28 @@ fn initialize_resources_if_requested(init_resources: Option<&str>, resource_db: 
 /// Run the one-shot resource initialization on a short-lived runtime.
 #[cfg(feature = "store-sqlite")]
 #[expect(clippy::print_stderr, reason = "CLI confirmation output")]
-fn run_init_resources(seed_path: &str, database_url: &str) -> Result<(), String> {
+fn run_init_resources(
+    seed_path: &str,
+    database_url: &str,
+    bootstrap_credential: praxis_ai_apis::gateway::SecretSource,
+) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|error| format!("create init runtime: {error}"))?;
+    let config = praxis_ai::resources::ResourceInitConfig::new(database_url, seed_path)
+        .with_bootstrap_credential(bootstrap_credential);
     let report = runtime
-        .block_on(praxis_ai::resources::initialize_resources_from_path(
-            database_url,
-            seed_path,
-        ))
+        .block_on(praxis_ai::resources::initialize_resources(&config))
         .map_err(|error| error.to_string())?;
     eprintln!(
-        "resource store initialized: tenant={} instance={} revision={} records={} resolved_keys={}",
-        report.tenant_id, report.instance_id, report.revision, report.resource_records, report.resolved_api_keys
+        "resource store initialized: tenant={} instance={} revision={} records={} resolved_keys={} admin_bootstrap={}",
+        report.tenant_id,
+        report.instance_id,
+        report.revision,
+        report.resource_records,
+        report.resolved_api_keys,
+        report.admin_bootstrap_initialized
     );
     Ok(())
 }
@@ -249,6 +289,54 @@ mod tests {
             let result = Cli::try_parse_from(["praxis", "--init-resources", "seed.yaml", flag]);
             assert!(result.is_err(), "--init-resources must conflict with {flag}");
         }
+    }
+
+    #[cfg(feature = "store-sqlite")]
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one CLI scenario covers both sources and conflicts"
+    )]
+    fn cli_admin_bootstrap_sources_are_scoped_to_init() {
+        let file = Cli::parse_from([
+            "praxis",
+            "--init-resources",
+            "seed.yaml",
+            "--admin-bootstrap-file",
+            "/var/run/secrets/admin-bootstrap",
+        ]);
+        assert_eq!(
+            file.admin_bootstrap_file.as_deref(),
+            Some("/var/run/secrets/admin-bootstrap")
+        );
+        assert!(file.admin_bootstrap_env.is_none());
+
+        let env = Cli::parse_from([
+            "praxis",
+            "--init-resources",
+            "seed.yaml",
+            "--admin-bootstrap-env",
+            "CUSTOM_BOOTSTRAP",
+        ]);
+        assert_eq!(env.admin_bootstrap_env.as_deref(), Some("CUSTOM_BOOTSTRAP"));
+        assert!(env.admin_bootstrap_file.is_none());
+
+        assert!(
+            Cli::try_parse_from([
+                "praxis",
+                "--init-resources",
+                "seed.yaml",
+                "--admin-bootstrap-file",
+                "a",
+                "--admin-bootstrap-env",
+                "B",
+            ])
+            .is_err()
+        );
+        assert!(
+            Cli::try_parse_from(["praxis", "--admin-bootstrap-file", "a"]).is_err(),
+            "bootstrap source requires --init-resources"
+        );
     }
 
     // -------------------------------------------------------------------------

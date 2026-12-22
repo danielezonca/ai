@@ -598,9 +598,21 @@ mod tests {
 
     use super::*;
     use crate::resources::{
-        init::initialize_resources_from_path,
+        init::{ResourceInitConfig, initialize_resources_with_bootstrap_reader},
         records::{instance_metadata_record, resource_set_payload},
     };
+
+    async fn initialize_test_resources(
+        database_url: &str,
+        seed_path: &std::path::Path,
+    ) -> Result<crate::resources::ResourceInitReport, crate::resources::InitError> {
+        let config = ResourceInitConfig::new(database_url, seed_path);
+        initialize_resources_with_bootstrap_reader(
+            &config,
+            |_source| Ok("service-test-bootstrap-credential".to_owned()),
+        )
+        .await
+    }
 
     const API_KEY: &str = "sk-oai-testKeyID123_testSecretValue456";
 
@@ -671,7 +683,7 @@ api_keys:
     ) -> Result<(ResourceService, String), Box<dyn std::error::Error>> {
         let seed_path = write_seed(directory);
         let url = database_url(directory, name);
-        initialize_resources_from_path(&url, &seed_path).await?;
+        initialize_test_resources(&url, &seed_path).await?;
         let config = ResourceServiceConfig::new(url.clone(), "tenant-a", "gateway-a");
         let service = ResourceService::open(config).await?;
         Ok((service, url))
@@ -693,7 +705,7 @@ api_keys:
         let directory = tempfile::tempdir()?;
         let seed_path = write_seed(&directory);
         let url = database_url(&directory, "gate.db");
-        initialize_resources_from_path(&url, &seed_path).await?;
+        initialize_test_resources(&url, &seed_path).await?;
         let store: Arc<dyn ResourceStore> = Arc::new(SqliteResourceStore::open(&url).await?);
         let service = ResourceService::new(
             ResourceServiceConfig::new(url, "tenant-a", "gateway-a"),
@@ -891,7 +903,7 @@ api_keys:
         let directory = tempfile::tempdir()?;
         let seed_path = write_seed(&directory);
         let url = database_url(&directory, "publish-failure.db");
-        initialize_resources_from_path(&url, &seed_path).await?;
+        initialize_test_resources(&url, &seed_path).await?;
 
         let real: Arc<dyn ResourceStore> = Arc::new(SqliteResourceStore::open(&url).await?);
         let failing = Arc::new(FailingReadStore {
@@ -956,7 +968,7 @@ api_keys:
         let directory = tempfile::tempdir()?;
         let seed_path = write_seed(&directory);
         let url = database_url(&directory, "recovery.db");
-        initialize_resources_from_path(&url, &seed_path).await?;
+        initialize_test_resources(&url, &seed_path).await?;
 
         let normal: Arc<dyn ResourceStore> = Arc::new(SqliteResourceStore::open(&url).await?);
         let recovery: Arc<dyn ResourceStore> = Arc::new(SqliteResourceStore::open(&url).await?);

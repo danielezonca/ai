@@ -15,10 +15,15 @@
 //! separate seed source may point at the original key; its `Debug` output
 //! redacts the hash, and serialization omits it.
 
+mod admin;
 mod identity;
 mod resources;
 mod validation;
 
+pub use admin::{
+    AUDIT_RESULT_ALLOW, AUDIT_RESULT_DENY, AdminAuditEvent, AdminBootstrapState, AdminKey, AdminKeyStatus, AdminScope,
+    AdminState,
+};
 pub use identity::{
     GatewayIdentity, Instance, InstanceId, InstanceIdentity, NamespacedId, ParseNamespacedIdError, Tenant, TenantId,
     TenantInstance,

@@ -23,15 +23,17 @@ pub mod service;
 
 #[cfg(feature = "store-sqlite")]
 pub use init::{
-    InitError, ResourceInitConfig, ResourceInitReport, initialize_resources, initialize_resources_from_path,
+    ADMIN_BOOTSTRAP_ENV, BootstrapCredentialError, InitError, MAX_BOOTSTRAP_CREDENTIAL_BYTES, ResourceInitConfig,
+    ResourceInitReport, initialize_resources, initialize_resources_from_path,
+    initialize_resources_with_bootstrap_reader,
 };
 #[cfg(feature = "store-sqlite")]
 pub use publisher::{HydrationState, PublishStatus, PublishedSnapshot, ResourceServiceStatus, SnapshotPublisher};
 #[cfg(feature = "store-sqlite")]
 pub use records::{
-    INSTANCE_METADATA_KIND, InstanceMetadata, RECORD_NAMESPACE, RESOURCE_SET_KIND, RecordLocator, ResourceRecordError,
-    bootstrap_records, instance_metadata_key, instance_metadata_record, resource_set_from_payload, resource_set_key,
-    resource_set_payload, resource_set_record,
+    ADMIN_AUDIT_KIND, ADMIN_STATE_KIND, INSTANCE_METADATA_KIND, InstanceMetadata, RECORD_NAMESPACE, RESOURCE_SET_KIND,
+    RecordLocator, ResourceRecordError, admin_audit_key, admin_state_key, bootstrap_records, instance_metadata_key,
+    instance_metadata_record, resource_set_from_payload, resource_set_key, resource_set_payload, resource_set_record,
 };
 pub use seed::{
     ApiKeyResolutionError, ApiKeySourceError, MAX_API_KEY_SECRET_BYTES, MAX_RESOURCE_SEED_BYTES, PreparedResourceSeed,

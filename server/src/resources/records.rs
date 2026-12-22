@@ -3,15 +3,16 @@
 
 //! Persistence records for a bootstrapped gateway resource graph.
 //!
-//! Initialization writes two records in one atomic bootstrap: the complete
-//! canonical [`ResourceSet`] (including write-only API-key hashes) and a small
-//! instance-metadata record. The metadata payload deliberately uses `tenant`
-//! and `instance` field names so it cannot be mistaken for an embedded
-//! resource-set payload by the serving snapshot adapter.
+//! Initialization writes three records in one atomic bootstrap: the complete
+//! canonical [`ResourceSet`] (including write-only API-key hashes), a small
+//! instance-metadata record, and the persistent [`AdminState`]. The metadata
+//! and admin payloads deliberately use `tenant` and `instance` field names so
+//! they cannot be mistaken for an embedded resource-set payload by the serving
+//! snapshot adapter.
 
 use std::fmt;
 
-use praxis_ai_apis::gateway::{InstanceId, ResourceSet, TenantId};
+use praxis_ai_apis::gateway::{AdminState, InstanceId, ResourceSet, TenantId};
 use praxis_ai_store::{RESOURCE_STORE_SCHEMA_VERSION, ResourceKey, ResourceRecord};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -24,6 +25,12 @@ pub const INSTANCE_METADATA_KIND: &str = "gateway_instance_metadata";
 
 /// Namespace used by bootstrap-owned records.
 pub const RECORD_NAMESPACE: &str = "system";
+
+/// Record kind for persistent administrator state.
+pub const ADMIN_STATE_KIND: &str = "admin_state";
+
+/// Record kind for durable administrative audit events.
+pub const ADMIN_AUDIT_KIND: &str = "admin_audit";
 
 /// Location of a bootstrap-owned record.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -122,6 +129,23 @@ pub fn instance_metadata_key(tenant_id: &TenantId, instance_id: &InstanceId) -> 
     )
 }
 
+/// Key for the persistent admin-state record.
+#[must_use]
+pub fn admin_state_key(tenant_id: &TenantId, instance_id: &InstanceId) -> ResourceKey {
+    ResourceKey::new(
+        tenant_id.as_str(),
+        ADMIN_STATE_KIND,
+        RECORD_NAMESPACE,
+        instance_id.as_str(),
+    )
+}
+
+/// Key for one administrative audit event.
+#[must_use]
+pub fn admin_audit_key(tenant_id: &TenantId, event_id: &str) -> ResourceKey {
+    ResourceKey::new(tenant_id.as_str(), ADMIN_AUDIT_KIND, RECORD_NAMESPACE, event_id)
+}
+
 /// Serialize a resource set for trusted persistence, including write-only
 /// API-key hashes.
 ///
@@ -199,15 +223,25 @@ pub fn instance_metadata_record(resources: &ResourceSet) -> ResourceRecord {
     ResourceRecord::new(key, 0, payload)
 }
 
-/// Build both records for the atomic bootstrap of `resources`.
+/// Build the complete record set for atomic bootstrap.
 ///
 /// # Errors
 ///
 /// Returns the errors documented on [`resource_set_payload`].
-pub fn bootstrap_records(resources: &ResourceSet) -> Result<Vec<ResourceRecord>, ResourceRecordError> {
+pub fn bootstrap_records(
+    resources: &ResourceSet,
+    admin_state: &AdminState,
+) -> Result<Vec<ResourceRecord>, ResourceRecordError> {
+    let admin_payload =
+        serde_json::to_value(admin_state).map_err(|error| ResourceRecordError::Serialization(error.to_string()))?;
     Ok(vec![
         resource_set_record(resources)?,
         instance_metadata_record(resources),
+        ResourceRecord::new(
+            admin_state_key(&resources.tenant_id, &resources.instance_id),
+            0,
+            admin_payload,
+        ),
     ])
 }
 
@@ -324,8 +358,15 @@ mod tests {
     #[test]
     fn bootstrap_records_are_stable_and_atomic_inputs() {
         let resources = resources();
-        let records = bootstrap_records(&resources).expect("records");
-        assert_eq!(records.len(), 2);
+        let mut admin = AdminState::new(
+            resources.tenant_id.clone(),
+            resources.instance_id.clone(),
+            "bootstrap-hash",
+            "2026-01-01T00:00:00Z",
+        );
+        admin.revision = 1;
+        let records = bootstrap_records(&resources, &admin).expect("records");
+        assert_eq!(records.len(), 3);
         assert_eq!(
             records[0].key(),
             resource_set_key(&resources.tenant_id, &resources.instance_id)
@@ -334,10 +375,17 @@ mod tests {
             records[1].key(),
             instance_metadata_key(&resources.tenant_id, &resources.instance_id)
         );
+        assert_eq!(
+            records[2].key(),
+            admin_state_key(&resources.tenant_id, &resources.instance_id)
+        );
         assert!(
             records.iter().all(|record| record.revision == 0),
             "the store assigns the bootstrap revision"
         );
+        assert_eq!(records[2].payload["tenant"], "tenant-a");
+        assert!(records[2].payload.get("tenant_id").is_none());
+        assert!(records[2].payload.get("instance_id").is_none());
     }
 
     #[test]

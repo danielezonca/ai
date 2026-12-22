@@ -1,0 +1,78 @@
+{
+  "tenant_id": "tenant-a",
+  "instance_id": "shadow-adapter",
+  "upstreams": [
+    {
+      "id": "llm/model-a",
+      "tenant_id": "tenant-a",
+      "endpoint": {
+        "host": "gateway.example.com",
+        "port": 443,
+        "tls": {
+          "enabled": true,
+          "server_name": "gateway.example.com"
+        }
+      }
+    },
+    {
+      "id": "llm/model-b",
+      "tenant_id": "tenant-a",
+      "endpoint": {
+        "host": "gateway.example.com",
+        "port": 443,
+        "tls": {
+          "enabled": true,
+          "server_name": "gateway.example.com"
+        }
+      }
+    }
+  ],
+  "auth_policies": [
+    {
+      "id": "tenant-a/model-a-access",
+      "tenant_id": "tenant-a",
+      "users": [
+        "alice"
+      ],
+      "model_refs": [
+        "llm/model-a"
+      ]
+    }
+  ],
+  "models": [
+    {
+      "id": "llm/model-a",
+      "tenant_id": "tenant-a",
+      "kind": "local",
+      "model_id": "model-a",
+      "upstream": "llm/model-a",
+      "target_model": "model-a",
+      "api_format": "openai",
+      "auth_policy": "tenant-a/model-a-access"
+    },
+    {
+      "id": "llm/model-b",
+      "tenant_id": "tenant-a",
+      "kind": "local",
+      "model_id": "model-b",
+      "upstream": "llm/model-b",
+      "target_model": "model-b",
+      "api_format": "openai"
+    }
+  ],
+  "subscriptions": [
+    {
+      "id": "tenant-a/alice-sub",
+      "tenant_id": "tenant-a",
+      "owner": {
+        "users": [
+          "alice"
+        ]
+      },
+      "model_refs": [
+        "llm/model-a",
+        "llm/model-b"
+      ]
+    }
+  ]
+}

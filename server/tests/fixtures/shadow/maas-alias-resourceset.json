@@ -1,0 +1,71 @@
+{
+  "tenant_id": "tenant-a",
+  "instance_id": "shadow-adapter",
+  "upstreams": [
+    {
+      "id": "llm/backend-model",
+      "tenant_id": "tenant-a",
+      "endpoint": {
+        "host": "gateway.example.com",
+        "port": 443,
+        "tls": {
+          "enabled": true,
+          "server_name": "gateway.example.com"
+        }
+      }
+    },
+    {
+      "id": "llm/openai",
+      "tenant_id": "tenant-a",
+      "endpoint": {
+        "host": "api.openai.com",
+        "port": 443,
+        "tls": {
+          "enabled": true,
+          "server_name": "api.openai.com"
+        }
+      },
+      "credential": "llm/openai-api-key"
+    }
+  ],
+  "upstream_credentials": [
+    {
+      "id": "llm/openai-api-key",
+      "tenant_id": "tenant-a",
+      "display_name": "MaaS credential llm/openai-api-key",
+      "source": {
+        "file": "/var/run/secrets/maas/llm/openai-api-key/api-key"
+      },
+      "header_name": "Authorization",
+      "header_prefix": "Bearer "
+    }
+  ],
+  "models": [
+    {
+      "id": "llm/alias-external",
+      "tenant_id": "tenant-a",
+      "kind": "external",
+      "model_id": "client-facing-name",
+      "aliases": [
+        "alias-external",
+        "external-alias"
+      ],
+      "upstream": "llm/openai",
+      "target_model": "provider/model-x",
+      "api_format": "openai"
+    },
+    {
+      "id": "llm/alias-ref",
+      "tenant_id": "tenant-a",
+      "kind": "local",
+      "model_id": "publishers/llm/models/alias/model-x",
+      "aliases": [
+        "alias-ref",
+        "backend-model"
+      ],
+      "upstream": "llm/backend-model",
+      "target_model": "backend-model",
+      "api_format": "openai"
+    }
+  ]
+}

@@ -1,0 +1,180 @@
+{
+  "tenant_id": "tenant-a",
+  "instance_id": "shadow-adapter",
+  "upstreams": [
+    {
+      "id": "llm/claude",
+      "tenant_id": "tenant-a",
+      "endpoint": {
+        "host": "api.anthropic.com",
+        "port": 8443,
+        "tls": {
+          "enabled": true,
+          "server_name": "api.anthropic.com"
+        }
+      },
+      "credential": "llm/anthropic-key"
+    },
+    {
+      "id": "llm/openai",
+      "tenant_id": "tenant-a",
+      "endpoint": {
+        "host": "api.openai.com",
+        "port": 443,
+        "tls": {
+          "enabled": true,
+          "server_name": "api.openai.com"
+        }
+      },
+      "credential": "llm/openai-api-key"
+    },
+    {
+      "id": "llm/qwen3",
+      "tenant_id": "tenant-a",
+      "endpoint": {
+        "host": "gateway.example.com",
+        "port": 443,
+        "tls": {
+          "enabled": true,
+          "server_name": "gateway.example.com"
+        }
+      }
+    }
+  ],
+  "upstream_credentials": [
+    {
+      "id": "llm/anthropic-key",
+      "tenant_id": "tenant-a",
+      "display_name": "MaaS credential llm/anthropic-key",
+      "source": {
+        "file": "/var/run/secrets/maas/llm/anthropic-key/api-key"
+      },
+      "header_name": "x-api-key"
+    },
+    {
+      "id": "llm/openai-api-key",
+      "tenant_id": "tenant-a",
+      "display_name": "MaaS credential llm/openai-api-key",
+      "source": {
+        "file": "/var/run/secrets/maas/llm/openai-api-key/api-key"
+      },
+      "header_name": "Authorization",
+      "header_prefix": "Bearer "
+    }
+  ],
+  "auth_policies": [
+    {
+      "id": "models-as-a-service/claude-access",
+      "tenant_id": "tenant-a",
+      "users": [
+        "alice"
+      ],
+      "model_refs": [
+        "llm/claude"
+      ]
+    },
+    {
+      "id": "models-as-a-service/gpt-access",
+      "tenant_id": "tenant-a",
+      "users": [
+        "alice"
+      ],
+      "model_refs": [
+        "llm/gpt-4o"
+      ]
+    },
+    {
+      "id": "models-as-a-service/gpt-access-other",
+      "tenant_id": "tenant-a",
+      "groups": [
+        "other"
+      ],
+      "model_refs": [
+        "llm/gpt-4o"
+      ]
+    },
+    {
+      "id": "models-as-a-service/qwen-access",
+      "tenant_id": "tenant-a",
+      "users": [
+        "alice"
+      ],
+      "groups": [
+        "ml"
+      ],
+      "model_refs": [
+        "llm/qwen3"
+      ]
+    }
+  ],
+  "models": [
+    {
+      "id": "llm/claude",
+      "tenant_id": "tenant-a",
+      "kind": "external",
+      "model_id": "claude-sonnet-4-5",
+      "aliases": [
+        "claude"
+      ],
+      "upstream": "llm/claude",
+      "target_model": "claude-sonnet-4-5-20250929",
+      "api_format": "messages",
+      "auth_policy": "models-as-a-service/claude-access"
+    },
+    {
+      "id": "llm/gpt-4o",
+      "tenant_id": "tenant-a",
+      "kind": "external",
+      "model_id": "gpt-4o",
+      "upstream": "llm/openai",
+      "target_model": "gpt-4o",
+      "api_format": "openai"
+    },
+    {
+      "id": "llm/qwen3",
+      "tenant_id": "tenant-a",
+      "kind": "local",
+      "model_id": "publishers/llm/models/Qwen/Qwen3-0.6B",
+      "aliases": [
+        "qwen3"
+      ],
+      "upstream": "llm/qwen3",
+      "target_model": "qwen3",
+      "api_format": "openai",
+      "auth_policy": "models-as-a-service/qwen-access"
+    }
+  ],
+  "subscriptions": [
+    {
+      "id": "models-as-a-service/all-models",
+      "tenant_id": "tenant-a",
+      "owner": {
+        "users": [
+          "alice"
+        ],
+        "groups": [
+          "ml"
+        ]
+      },
+      "model_refs": [
+        "llm/claude",
+        "llm/gpt-4o",
+        "llm/qwen3"
+      ],
+      "priority": 10
+    },
+    {
+      "id": "models-as-a-service/shared-qwen",
+      "tenant_id": "tenant-a",
+      "owner": {
+        "groups": [
+          "ml"
+        ]
+      },
+      "model_refs": [
+        "llm/qwen3"
+      ],
+      "priority": 5
+    }
+  ]
+}

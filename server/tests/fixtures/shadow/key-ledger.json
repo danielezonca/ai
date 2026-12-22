@@ -1,0 +1,86 @@
+{
+  "provenance": "MaaS api_keys ledger-shaped fixture. Copied rows model hash/metadata-only migration input; synthetic rows carry known plaintext for live validation. Not an export from a live database.",
+  "copied_ledger_rows": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "username": "alice",
+      "name": "copied-production-key",
+      "description": "hash and metadata copied from a ledger row; no plaintext",
+      "subscription": "all-models",
+      "tenant": "tenant-a",
+      "groups": ["ml", "ops"],
+      "creationDate": "2025-11-01T10:00:00Z",
+      "expirationDate": "2026-02-01T10:00:00Z",
+      "status": "active",
+      "lastUsedAt": "2025-12-01T10:00:00Z",
+      "ephemeral": false,
+      "labels": {
+        "source": "maas-ledger",
+        "tier": "prod"
+      },
+      "key_hash": "808d67492d1cb86b9e6f9c07a5db95803242782483b50f0dcab17f1f74a8a469"
+    },
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440001",
+      "username": "legacy-user",
+      "name": "copied-legacy-empty-tenant",
+      "description": "pre-migration row shape with an empty tenant",
+      "subscription": "all-models",
+      "tenant": "",
+      "groups": ["ml"],
+      "creationDate": "2024-05-01T10:00:00Z",
+      "expirationDate": "",
+      "status": "active",
+      "lastUsedAt": "",
+      "ephemeral": false,
+      "labels": {
+        "source": "maas-ledger"
+      },
+      "key_hash": "1fd0aebbbadbc4fd52b8c1e67594d4022343e771a421c2c0a9ee71f250bfdd38"
+    }
+  ],
+  "synthetic_live_keys": [
+    {
+      "plaintext": "sk-oai-shadowAlice_syntheticSecret123",
+      "expected_hash": "66e032fd8b834ca3656ad1bad43940a73ed33c919cfb0529aabe5aee3034c101",
+      "row": {
+        "id": "synthetic-alice",
+        "username": "alice",
+        "name": "synthetic-live-key",
+        "description": "known plaintext plus independently computed hash",
+        "subscription": "all-models",
+        "tenant": "tenant-a",
+        "groups": ["ml"],
+        "creationDate": "2026-01-01T00:00:00Z",
+        "expirationDate": "",
+        "status": "active",
+        "lastUsedAt": "",
+        "ephemeral": false,
+        "labels": {
+          "source": "synthetic"
+        }
+      }
+    },
+    {
+      "plaintext": "sk-oai-legacyEmpty_legacySecret456",
+      "expected_hash": "172ad4745c1b08f2ad139e8f89ae90ef19efc8fdd497135486cd585cf8829955",
+      "row": {
+        "id": "synthetic-legacy-empty-tenant",
+        "username": "legacy-user",
+        "name": "synthetic-legacy-empty-tenant",
+        "description": "legacy empty-tenant shape used to prove explicit migration rebinding",
+        "subscription": "all-models",
+        "tenant": "",
+        "groups": ["ml"],
+        "creationDate": "2024-05-01T10:00:00Z",
+        "expirationDate": "",
+        "status": "active",
+        "lastUsedAt": "",
+        "ephemeral": false,
+        "labels": {
+          "source": "synthetic-legacy"
+        }
+      }
+    }
+  ]
+}

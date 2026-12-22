@@ -1,0 +1,72 @@
+{
+  "tenant_id": "tenant-a",
+  "instance_id": "shadow-adapter",
+  "upstreams": [
+    {
+      "id": "llm/shared-backend",
+      "tenant_id": "tenant-a",
+      "endpoint": {
+        "host": "gateway.example.com",
+        "port": 443,
+        "tls": {
+          "enabled": true,
+          "server_name": "gateway.example.com"
+        }
+      }
+    }
+  ],
+  "auth_policies": [
+    {
+      "id": "tenant-a/shared-access",
+      "tenant_id": "tenant-a",
+      "users": [
+        "alice",
+        "bob"
+      ],
+      "model_refs": [
+        "llm/shared-model"
+      ]
+    }
+  ],
+  "models": [
+    {
+      "id": "llm/shared-model",
+      "tenant_id": "tenant-a",
+      "kind": "local",
+      "model_id": "shared-model",
+      "aliases": [
+        "shared-backend"
+      ],
+      "upstream": "llm/shared-backend",
+      "target_model": "shared-backend",
+      "api_format": "openai",
+      "auth_policy": "tenant-a/shared-access"
+    }
+  ],
+  "subscriptions": [
+    {
+      "id": "tenant-a/sub-a",
+      "tenant_id": "tenant-a",
+      "owner": {
+        "users": [
+          "alice"
+        ]
+      },
+      "model_refs": [
+        "llm/shared-model"
+      ]
+    },
+    {
+      "id": "tenant-a/sub-b",
+      "tenant_id": "tenant-a",
+      "owner": {
+        "users": [
+          "bob"
+        ]
+      },
+      "model_refs": [
+        "llm/shared-model"
+      ]
+    }
+  ]
+}

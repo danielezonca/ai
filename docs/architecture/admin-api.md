@@ -42,6 +42,28 @@ The bootstrap credential can instead be mounted as a file and passed to the
 one-shot initializer with `--admin-bootstrap-file`. The serving process never
 imports the seed or bootstrap credential.
 
+The [plain Kubernetes recipe](../../examples/kubernetes/README.md) mounts the
+seed and bootstrap material into a one-shot init Job, then starts the serving
+Deployment against the same PVC.
+
+## Config-seed and REST equivalence
+
+The config seed and admin REST surface manage the same resource contract. The
+[equivalence test](../../server/tests/config_seed_rest_equivalence.rs) exports
+the tenant-visible collections through admin REST and compares two distinct
+instances. It deliberately ignores:
+
+- serving instance identity, bootstrap admin state, instance metadata, and
+  audit records;
+- store revisions and per-resource optimistic revisions;
+- API-key `created_at` and `last_used_at` timestamps;
+- API-key source/verifier material, plaintext keys, and other secret values.
+
+Changing a seed after initialization does not rewrite the store. The only
+import path, `--init-resources`, rejects an already initialized store, and the
+serving process has no seed argument. Editing core-only configuration leaves
+the REST-managed resource graph unchanged.
+
 ## Initialize
 
 ```console

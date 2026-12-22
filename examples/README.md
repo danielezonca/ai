@@ -28,6 +28,12 @@ with the agentic iterative_request_router loop. See
 [docs/developing/flow-visualizers.md](../docs/developing/flow-visualizers.md)
 for how these are authored and regenerated.
 
+## Kubernetes
+
+- [Plain Kubernetes recipe](kubernetes/README.md): PVC-backed SQLite, a
+  one-shot init Job, and dedicated admin/consumer listeners. No CRDs or
+  operator are required.
+
 ## Configs
 
 ### General
@@ -41,7 +47,7 @@ for how these are authored and regenerated.
 | [aws-sigv4.yaml](configs/aws-sigv4.yaml) | Signs outbound requests to an AWS service (Bedrock, in this example) using Signature Version 4. Credentials are static, sourced from environment variables — see the module docs on Sigv4SignFilter for the planned OIDC/default-credential-chain follow-up |
 | [azure-ad.yaml](configs/azure-ad.yaml) | Acquires an Entra ID bearer token via the client-credentials grant and injects "Authorization: Bearer <token>" on every proxied request to Azure OpenAI |
 | [complexity-policy.yaml](configs/complexity-policy.yaml) | Map trusted complexity evidence to a residency-permitted published model |
-| [consumer-models.yaml](configs/consumer-models.yaml) | Authenticated consumer `GET /v1/models` and buffered `POST /v1/chat/completions` on the AI-owned listener; model visibility and chat authorization share the independent resource store's subscription and AuthPolicy grants |
+| [consumer-models.yaml](configs/consumer-models.yaml) | The listener shares the independent resource store with the admin API |
 | [credential-injection.yaml](configs/credential-injection.yaml) | Injects per-cluster API credentials into upstream requests and strips client-provided credentials to prevent forwarding |
 | [external-metering-file-key.yaml](configs/external-metering-file-key.yaml) | Same pre-request balance check and post-response usage reporting as external-metering.yaml, but the internal bearer credential used to authenticate the metering callouts is read from a file rather than embedded in the config or image |
 | [external-metering-model-policy.yaml](configs/external-metering-model-policy.yaml) | Same preflight as external-metering.yaml, with model-policy enforcement enabled: the entitlement response's `modelAllowed` verdict decides whether the tenant may use the requested public model, independently of budget |

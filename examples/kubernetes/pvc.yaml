@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: praxis-ai-resources
+  labels:
+    app.kubernetes.io/name: praxis-ai
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+  # Set storageClassName when the cluster has no suitable default.
+  # storageClassName: standard

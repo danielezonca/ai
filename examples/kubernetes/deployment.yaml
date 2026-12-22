@@ -1,0 +1,99 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: praxis-ai
+  labels:
+    app.kubernetes.io/name: praxis-ai
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: praxis-ai
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: praxis-ai
+        app.kubernetes.io/component: gateway
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: praxis-ai
+          image: ghcr.io/praxis-proxy/ai:nightly-experimental
+          imagePullPolicy: IfNotPresent
+          args:
+            - --config
+            - /etc/praxis/config/praxis.yaml
+          env:
+            - name: PRAXIS_AI_RESOURCE_DB
+              value: sqlite:///var/lib/praxis/resources.db?mode=rwc
+            - name: PRAXIS_AI_TENANT_ID
+              value: tenant-a
+            - name: PRAXIS_AI_INSTANCE_ID
+              value: gateway-a
+            - name: PRAXIS_AI_ADMIN_ADDR
+              value: 0.0.0.0:9201
+            - name: PRAXIS_AI_ADMIN_ALLOW_PUBLIC
+              value: "1"
+            - name: PRAXIS_AI_CONSUMER_ADDR
+              value: 0.0.0.0:9202
+            - name: PRAXIS_AI_CONSUMER_ALLOW_PUBLIC
+              value: "1"
+          ports:
+            - name: admin
+              containerPort: 9201
+            - name: consumer
+              containerPort: 9202
+            - name: metrics
+              containerPort: 9901
+          startupProbe:
+            tcpSocket:
+              port: consumer
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /healthy
+              port: metrics
+            periodSeconds: 10
+            timeoutSeconds: 3
+          readinessProbe:
+            tcpSocket:
+              port: consumer
+            periodSeconds: 5
+            timeoutSeconds: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: resources
+              mountPath: /var/lib/praxis
+            - name: config
+              mountPath: /etc/praxis/config
+              readOnly: true
+            - name: provider-credential
+              mountPath: /var/run/secrets/praxis-ai
+              readOnly: true
+      volumes:
+        - name: resources
+          persistentVolumeClaim:
+            claimName: praxis-ai-resources
+        - name: config
+          configMap:
+            name: praxis-ai-config
+        - name: provider-credential
+          secret:
+            secretName: praxis-ai-bootstrap
+            defaultMode: 0400
+            items:
+              - key: upstream-token
+                path: upstream-token

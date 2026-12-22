@@ -58,6 +58,8 @@ apply to all of them.
 - [Operations checklist and troubleshooting](operations/README.md): deployment,
   configuration validation, observability, reload, and upgrades.
 - [Capacity planning](operations/capacity-planning.md): file descriptors and admission.
+- [Plain Kubernetes recipe](../examples/kubernetes/README.md): one-shot
+  resource initialization and the admin/consumer listeners.
 - [FIPS 140-3 deployment](operations/fips.md).
 - Response store maintenance: [schema migration](operations/store/schema-migration.md)
   and [legacy item position repair](operations/store/legacy-item-position-repair.md).

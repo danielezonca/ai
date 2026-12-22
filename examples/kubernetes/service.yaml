@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: praxis-ai
+  labels:
+    app.kubernetes.io/name: praxis-ai
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: praxis-ai
+    app.kubernetes.io/component: gateway
+  ports:
+    - name: consumer
+      port: 9202
+      targetPort: consumer
+    # Keep the admin Service cluster-internal and restrict it with network
+    # policy. Port-forwarding the Deployment also works for a single operator.
+    - name: admin
+      port: 9201
+      targetPort: admin

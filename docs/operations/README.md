@@ -5,6 +5,8 @@ configuration, credentials, and backend assumptions into deployment. This page
 is the deployment checklist; the section also includes:
 
 - [Capacity planning](capacity-planning.md): file descriptors and admission.
+- [Plain Kubernetes recipe](../../examples/kubernetes/README.md): one-shot
+  init Job, PVC-backed SQLite, and dedicated admin/consumer Services.
 - [FIPS 140-3 deployment](fips.md).
 - Response store maintenance: [schema migration](store/schema-migration.md) and
   [legacy item position repair](store/legacy-item-position-repair.md).

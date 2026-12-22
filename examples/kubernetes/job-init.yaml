@@ -1,0 +1,65 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: praxis-ai-init
+  labels:
+    app.kubernetes.io/name: praxis-ai
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: praxis-ai
+        app.kubernetes.io/component: init
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: init-resources
+          image: ghcr.io/praxis-proxy/ai:nightly-experimental
+          imagePullPolicy: IfNotPresent
+          args:
+            - --init-resources
+            - /etc/praxis/config/resources.yaml
+            - --resource-db
+            - sqlite:///var/lib/praxis/resources.db?mode=rwc
+            - --admin-bootstrap-file
+            - /var/run/secrets/praxis-ai/admin-bootstrap-token
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: resources
+              mountPath: /var/lib/praxis
+            - name: config
+              mountPath: /etc/praxis/config
+              readOnly: true
+            - name: bootstrap-secrets
+              mountPath: /var/run/secrets/praxis-ai
+              readOnly: true
+      volumes:
+        - name: resources
+          persistentVolumeClaim:
+            claimName: praxis-ai-resources
+        - name: config
+          configMap:
+            name: praxis-ai-config
+        - name: bootstrap-secrets
+          secret:
+            secretName: praxis-ai-bootstrap
+            defaultMode: 0400
+            items:
+              - key: admin-bootstrap-token
+                path: admin-bootstrap-token
+              - key: key-a
+                path: key-a
+              - key: upstream-token
+                path: upstream-token

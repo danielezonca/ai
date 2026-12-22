@@ -1,0 +1,81 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: praxis-ai-config
+  labels:
+    app.kubernetes.io/name: praxis-ai
+data:
+  praxis.yaml: |-
+    # Core listener for this slice. Consumer and admin APIs use their own
+    # AI-owned listeners configured through PRAXIS_AI_* environment variables.
+    admin:
+      metrics_address: "0.0.0.0:9901"
+
+    listeners:
+      - name: core-local
+        address: "127.0.0.1:8080"
+        filter_chains:
+          - core-placeholder
+
+    filter_chains:
+      - name: core-placeholder
+        filters:
+          - filter: static_response
+            status: 404
+            headers:
+              - name: Content-Type
+                value: application/json
+            body: '{"error":{"code":"not_found","message":"use the consumer API listener"}}'
+
+    # Resource upstreams may be in-cluster ClusterIP services. Keep resource
+    # writes restricted to trusted administrators when enabling this.
+    insecure_options:
+      allow_private_upstreams: true
+
+  resources.yaml: |-
+    tenant_id: tenant-a
+    instance_id: gateway-a
+    upstreams:
+      - id: ns/provider
+        tenant_id: tenant-a
+        endpoint:
+          host: openai-compatible.default.svc.cluster.local
+          port: 8000
+        credential: ns/provider-credential
+    upstream_credentials:
+      - id: ns/provider-credential
+        tenant_id: tenant-a
+        display_name: Provider token
+        source:
+          file: /var/run/secrets/praxis-ai/upstream-token
+        header_name: Authorization
+        header_prefix: "Bearer "
+    auth_policies:
+      - id: ns/standard
+        tenant_id: tenant-a
+        users: [alice]
+        model_refs: [ns/model-a]
+    models:
+      - id: ns/model-a
+        tenant_id: tenant-a
+        model_id: model-a
+        aliases: [model-a-alias]
+        upstream: ns/provider
+        target_model: provider/model-a
+        api_format: openai
+        auth_policy: ns/standard
+    subscriptions:
+      - id: ns/sub-a
+        tenant_id: tenant-a
+        owner:
+          users: [alice]
+        model_refs: [ns/model-a]
+        auth_policy: ns/standard
+    api_keys:
+      - id: keya
+        tenant_id: tenant-a
+        username: alice
+        groups: [ml]
+        subscription: sub-a
+        source:
+          file: /var/run/secrets/praxis-ai/key-a

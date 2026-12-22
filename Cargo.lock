@@ -3834,6 +3834,7 @@ dependencies = [
  "praxis-ai-filters",
  "praxis-ai-llmd-ext-proc",
  "praxis-ai-store",
+ "praxis-ai-store-backends",
  "praxis-ai-store-lifecycle",
  "praxis-proxy-core",
  "praxis-proxy-filter",

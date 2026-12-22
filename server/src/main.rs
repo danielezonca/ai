@@ -43,6 +43,25 @@ struct Cli {
     /// Validate configuration and exit.
     #[arg(short = 't', long = "validate")]
     validate: bool,
+
+    /// Initialize an empty resource store from a YAML/JSON seed and exit.
+    #[cfg(feature = "store-sqlite")]
+    #[arg(
+        long = "init-resources",
+        value_name = "FILE",
+        conflicts_with_all = ["validate", "dump"]
+    )]
+    init_resources: Option<String>,
+
+    /// SQLite URL for `--init-resources`.
+    #[cfg(feature = "store-sqlite")]
+    #[arg(
+        long = "resource-db",
+        visible_alias = "resource-database-url",
+        value_name = "URL",
+        requires = "init_resources"
+    )]
+    resource_db: Option<String>,
 }
 
 // -----------------------------------------------------------------------------
@@ -77,12 +96,63 @@ fn main() {
         return;
     }
 
+    #[cfg(feature = "store-sqlite")]
+    if initialize_resources_if_requested(cli.init_resources.as_deref(), cli.resource_db.as_deref()) {
+        return;
+    }
+
     let config_path = praxis_ai::resolve_config_path(explicit.as_deref());
     let (config, warnings) = load_serving_config(config_path.as_deref());
     let _tracing_guard = praxis_ai::init_tracing(&config).unwrap_or_else(|e| praxis_ai::fatal(&e));
     warnings.emit();
     info!("starting server");
     praxis_ai::run_server(config, config_path)
+}
+
+/// Run the one-shot initializer when `--init-resources` was supplied.
+#[cfg(feature = "store-sqlite")]
+#[expect(
+    clippy::exit,
+    clippy::print_stderr,
+    reason = "CLI bootstrap failures exit with distinct status codes"
+)]
+fn initialize_resources_if_requested(init_resources: Option<&str>, resource_db: Option<&str>) -> bool {
+    let Some(seed_path) = init_resources else {
+        return false;
+    };
+    let database_url = resource_db
+        .map(str::to_owned)
+        .or_else(|| std::env::var("PRAXIS_AI_RESOURCE_DB").ok())
+        .unwrap_or_else(|| {
+            eprintln!("--init-resources requires --resource-db <URL> or PRAXIS_AI_RESOURCE_DB");
+            std::process::exit(2);
+        });
+    if let Err(error) = run_init_resources(seed_path, &database_url) {
+        eprintln!("resource initialization failed: {error}");
+        std::process::exit(1);
+    }
+    true
+}
+
+/// Run the one-shot resource initialization on a short-lived runtime.
+#[cfg(feature = "store-sqlite")]
+#[expect(clippy::print_stderr, reason = "CLI confirmation output")]
+fn run_init_resources(seed_path: &str, database_url: &str) -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("create init runtime: {error}"))?;
+    let report = runtime
+        .block_on(praxis_ai::resources::initialize_resources_from_path(
+            database_url,
+            seed_path,
+        ))
+        .map_err(|error| error.to_string())?;
+    eprintln!(
+        "resource store initialized: tenant={} instance={} revision={} records={} resolved_keys={}",
+        report.tenant_id, report.instance_id, report.revision, report.resource_records, report.resolved_api_keys
+    );
+    Ok(())
 }
 
 /// Load the serving config and retain deprecations for the configured subscriber.
@@ -141,6 +211,44 @@ mod tests {
         let cli = Cli::parse_from(["praxis"]);
         assert!(!cli.validate, "validate should default to false");
         assert!(!cli.dump, "dump should default to false");
+    }
+
+    #[cfg(feature = "store-sqlite")]
+    #[test]
+    fn cli_init_resources_flags() {
+        let cli = Cli::parse_from([
+            "praxis",
+            "--init-resources",
+            "seed.yaml",
+            "--resource-db",
+            "sqlite://resources.db?mode=rwc",
+        ]);
+        assert_eq!(cli.init_resources.as_deref(), Some("seed.yaml"));
+        assert_eq!(cli.resource_db.as_deref(), Some("sqlite://resources.db?mode=rwc"));
+        assert!(!cli.validate);
+        assert!(!cli.dump);
+    }
+
+    #[cfg(feature = "store-sqlite")]
+    #[test]
+    fn cli_init_resources_accepts_database_url_alias() {
+        let cli = Cli::parse_from([
+            "praxis",
+            "--init-resources",
+            "seed.yaml",
+            "--resource-database-url",
+            "sqlite://resources.db?mode=rwc",
+        ]);
+        assert_eq!(cli.resource_db.as_deref(), Some("sqlite://resources.db?mode=rwc"));
+    }
+
+    #[cfg(feature = "store-sqlite")]
+    #[test]
+    fn cli_init_resources_conflicts_with_check_modes() {
+        for flag in ["--validate", "--dump"] {
+            let result = Cli::try_parse_from(["praxis", "--init-resources", "seed.yaml", flag]);
+            assert!(result.is_err(), "--init-resources must conflict with {flag}");
+        }
     }
 
     // -------------------------------------------------------------------------

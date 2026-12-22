@@ -12,6 +12,7 @@ pub mod readiness;
 #[cfg(feature = "_store-backend")]
 pub(crate) mod reaper;
 pub(crate) mod reload;
+pub mod resources;
 mod server;
 #[cfg(feature = "_store-backend")]
 pub mod store_provision;

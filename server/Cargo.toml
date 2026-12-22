@@ -49,7 +49,13 @@ store = ["openai-responses", "praxis-ai-filters/store"]
 _store-backend = []
 store-postgres = ["store", "_store-backend", "praxis-ai-filters/store-postgres"]
 store-postgres-cert-auth = ["store", "_store-backend", "praxis-ai-filters/store-postgres-cert-auth"]
-store-sqlite = ["store", "_store-backend", "praxis-ai-filters/store-sqlite"]
+store-sqlite = [
+    "store",
+    "_store-backend",
+    "praxis-ai-filters/store-sqlite",
+    "dep:praxis-ai-store-backends",
+    "praxis-ai-store-backends/sqlite",
+]
 store-all = ["store-postgres", "store-sqlite"]
 openai-conversations = ["store", "praxis-ai-filters/openai-conversations"]
 openai-files = ["store", "praxis-ai-filters/openai-files"]
@@ -101,6 +107,7 @@ pingora-core = { workspace = true }
 praxis-ai-filters = { workspace = true }
 praxis-ai-apis = { workspace = true }
 praxis-ai-store = { workspace = true }
+praxis-ai-store-backends = { path = "../store-backends", optional = true, default-features = false }
 praxis-ai-store-lifecycle = { workspace = true }
 praxis-ai-llmd-ext-proc = { workspace = true, optional = true }
 praxis-core = { workspace = true }

@@ -197,6 +197,7 @@ filter_chains:
         )?;
         assert_eq!(status, 200, "{body}");
         assert!(body.contains("\"id\":\"model-a\""), "{body}");
+        assert!(body.contains("\"ready\":true"), "{body}");
         assert!(!body.contains(key), "{body}");
         assert!(!body.contains("key_hash"), "{body}");
 

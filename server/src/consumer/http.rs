@@ -658,6 +658,7 @@ fn model_json(model: &VisibleModel) -> Value {
         "object": MODEL_OBJECT,
         "created": UNKNOWN_CREATED,
         "owned_by": DEFAULT_OWNED_BY,
+        "ready": true,
     })
 }
 

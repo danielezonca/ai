@@ -78,6 +78,8 @@ pub enum AdminError {
     },
     /// The bootstrap credential was already consumed or is invalid.
     BootstrapInvalid,
+    /// Bootstrap was already consumed with a different client-supplied key.
+    BootstrapKeyConflict,
     /// The one-time bootstrap has already completed.
     AlreadyBootstrapped,
     /// The resource was not found.
@@ -123,6 +125,7 @@ impl AdminError {
             Self::Unauthorized => "unauthorized",
             Self::Forbidden { .. } => "forbidden",
             Self::BootstrapInvalid => "bootstrap_invalid",
+            Self::BootstrapKeyConflict => "bootstrap_key_conflict",
             Self::AlreadyBootstrapped => "already_bootstrapped",
             Self::NotFound => "not_found",
             Self::AlreadyExists => "already_exists",
@@ -144,6 +147,7 @@ impl AdminError {
             Self::Unauthorized => "missing, malformed, revoked, or unknown admin credential".to_owned(),
             Self::Forbidden { required } => format!("admin key requires scope `{required}`"),
             Self::BootstrapInvalid => "bootstrap credential is invalid or has already been used".to_owned(),
+            Self::BootstrapKeyConflict => "bootstrap was already consumed with a different admin key".to_owned(),
             Self::AlreadyBootstrapped => "the first admin key has already been created".to_owned(),
             Self::NotFound => "resource not found".to_owned(),
             Self::AlreadyExists => "a resource with that identity already exists".to_owned(),
@@ -259,6 +263,69 @@ impl fmt::Debug for AdminKeyCreated {
         f.debug_struct("AdminKeyCreated")
             .field("metadata", &self.metadata)
             .field("plaintext", &"[REDACTED]")
+            .field("revision", &self.revision)
+            .finish()
+    }
+}
+
+/// Client-supplied public admin key material for bootstrap.
+///
+/// The caller keeps the plaintext key and sends only its public id and
+/// domain-separated verifier. The server never sees the secret component.
+#[derive(Clone, Eq, PartialEq)]
+pub struct BootstrapAdminKey {
+    /// Public admin key id, exactly 20 base62 characters.
+    pub key_id: String,
+    /// Lowercase hexadecimal verifier for the caller-held secret.
+    pub key_hash: String,
+}
+
+impl BootstrapAdminKey {
+    /// Validate and build a client-supplied bootstrap key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AdminError::Invalid`] when the id is not exactly 20 base62
+    /// characters or the hash is not exactly 64 lowercase hex characters.
+    pub fn new(key_id: impl Into<String>, key_hash: impl Into<String>) -> Result<Self, AdminError> {
+        let key = Self {
+            key_id: key_id.into(),
+            key_hash: key_hash.into(),
+        };
+        validate_bootstrap_key_id(&key.key_id)?;
+        validate_bootstrap_key_hash(&key.key_hash)?;
+        Ok(key)
+    }
+}
+
+impl fmt::Debug for BootstrapAdminKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BootstrapAdminKey")
+            .field("key_id", &self.key_id)
+            .field("key_hash", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// Result of a bootstrap call.
+///
+/// Client-supplied-key and idempotent replay results deliberately carry no
+/// plaintext; only the legacy server-generated path returns it.
+#[derive(Clone, Eq, PartialEq)]
+pub struct BootstrapResult {
+    /// Public metadata for the created admin key.
+    pub metadata: Value,
+    /// One-time plaintext, present only for legacy server-generated keys.
+    pub plaintext: Option<String>,
+    /// Store revision at which bootstrap completed.
+    pub revision: u64,
+}
+
+impl fmt::Debug for BootstrapResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BootstrapResult")
+            .field("metadata", &self.metadata)
+            .field("plaintext", &self.plaintext.as_ref().map(|_secret| "[REDACTED]"))
             .field("revision", &self.revision)
             .finish()
     }
@@ -412,17 +479,70 @@ impl AdminService {
         }))
     }
 
+    /// Authorize a read of the aggregate status document.
+    ///
+    /// The dedicated status path accepts only the valid unconsumed bootstrap
+    /// credential or an active admin key with [`AdminScope::ResourcesRead`].
+    /// A consumed bootstrap credential is not a recovery credential.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AdminError::Unauthorized`] for a missing, malformed, consumed,
+    /// or unknown credential, [`AdminError::Forbidden`] when an active key
+    /// lacks `resources:read`, and [`AdminError::StoreUnavailable`] when admin
+    /// state cannot be read.
+    pub async fn authorize_status(&self, credential: &str) -> Result<(), AdminError> {
+        let state = self.admin_state().await?;
+        if !state.bootstrap.consumed {
+            let candidate = hash_bootstrap_credential(credential);
+            if verify_hash(&candidate, &state.bootstrap.credential_hash) {
+                return Ok(());
+            }
+        }
+        let principal = self.authenticate(credential).await?;
+        if !principal.has_scope(AdminScope::ResourcesRead) {
+            return Err(AdminError::Forbidden {
+                required: AdminScope::ResourcesRead,
+            });
+        }
+        Ok(())
+    }
+
+    /// Build the aggregate status document for the standalone CLI.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AdminError::StoreUnavailable`] when admin state cannot be
+    /// read. Hydration failure is reported in the returned document rather
+    /// than as an error so long as committed admin state remains readable.
+    pub async fn status_snapshot(&self) -> Result<Value, AdminError> {
+        let status = self.resources.status();
+        let state = self.admin_state().await?;
+        let ready = status.hydration == HydrationState::Ready && status.revision.is_some();
+        Ok(json!({
+            "status": "ok",
+            "server_version": env!("CARGO_PKG_VERSION"),
+            "tenant_id": self.tenant_id.as_str(),
+            "instance_id": self.instance_id.as_str(),
+            "hydration": hydration_label(status.hydration),
+            "revision": status.revision,
+            "ready": ready,
+            "bootstrap_consumed": state.bootstrap.consumed,
+            "checks": status_checks(status.hydration, state.bootstrap.consumed),
+        }))
+    }
+
     /// Consume the one-time bootstrap credential and create the first admin key.
+    ///
+    /// This compatibility entry point preserves the server-generated-key
+    /// response. Use [`Self::bootstrap_with_client_key`] for the
+    /// client-supplied-key flow.
     ///
     /// # Errors
     ///
     /// Returns [`AdminError::BootstrapInvalid`] when the credential is invalid
     /// or already consumed, [`AdminError::Unavailable`] before hydration, or a
     /// revision/store error when the state cannot be committed.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "bootstrap consumes the credential and mints one key atomically"
-    )]
     pub async fn bootstrap(
         &self,
         credential: &str,
@@ -430,30 +550,97 @@ impl AdminService {
         name: Option<String>,
         expected_revision: Option<u64>,
     ) -> Result<AdminKeyCreated, AdminError> {
-        self.ensure_mutation_available()?;
+        let result = self
+            .bootstrap_with_client_key(credential, request_id, name, None, expected_revision)
+            .await?;
+        match result.plaintext {
+            Some(plaintext) => Ok(AdminKeyCreated {
+                metadata: result.metadata,
+                plaintext,
+                revision: result.revision,
+            }),
+            None => Err(AdminError::Internal),
+        }
+    }
+
+    /// Consume bootstrap and create the first admin key, optionally from
+    /// caller-supplied public key material.
+    ///
+    /// A client-supplied key returns no plaintext. Repeating the same request
+    /// after consumption returns the original metadata without a duplicate
+    /// key or audit event; a different key returns
+    /// [`AdminError::BootstrapKeyConflict`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AdminError::BootstrapInvalid`] for an invalid credential or a
+    /// legacy retry without the client pair,
+    /// [`AdminError::BootstrapKeyConflict`] for a different client key after
+    /// consumption, [`AdminError::AlreadyExists`] when the supplied key id is
+    /// already present, [`AdminError::Unavailable`] before hydration, or a
+    /// revision/store error when the state cannot be committed.
+    #[expect(
+        clippy::too_many_arguments,
+        clippy::too_many_lines,
+        reason = "bootstrap consumes the credential and mints one key atomically"
+    )]
+    pub async fn bootstrap_with_client_key(
+        &self,
+        credential: &str,
+        request_id: &str,
+        name: Option<String>,
+        client_key: Option<BootstrapAdminKey>,
+        expected_revision: Option<u64>,
+    ) -> Result<BootstrapResult, AdminError> {
+        if let Some(key) = client_key.as_ref() {
+            validate_bootstrap_key_id(&key.key_id)?;
+            validate_bootstrap_key_hash(&key.key_hash)?;
+        }
         let snapshot = self.read_snapshot().await?;
+        let mut state = self.admin_state_from_snapshot(&snapshot)?;
+        if state.bootstrap.consumed {
+            return Self::replay_bootstrap(&state, credential, client_key.as_ref());
+        }
+        self.ensure_mutation_available()?;
+        let candidate = hash_bootstrap_credential(credential);
+        if !verify_hash(&candidate, &state.bootstrap.credential_hash) {
+            return Err(AdminError::BootstrapInvalid);
+        }
         if let Some(expected) = expected_revision {
             ensure_expected_revision(expected, snapshot.revision)?;
         }
-        let mut state = self.admin_state_from_snapshot(&snapshot)?;
-        let candidate = hash_bootstrap_credential(credential);
-        if state.bootstrap.consumed || !verify_hash(&candidate, &state.bootstrap.credential_hash) {
-            return Err(AdminError::BootstrapInvalid);
-        }
         let revision = snapshot.revision;
         let new_revision = next_revision(revision)?;
-        let created = Self::new_admin_key(
-            name.unwrap_or_else(|| "bootstrap-admin".to_owned()),
-            AdminScope::all().to_vec(),
-            new_revision,
-            None,
-        )?;
-        let key_id = created.key.id.clone();
+        let name = name.unwrap_or_else(|| "bootstrap-admin".to_owned());
+        let (key, metadata, plaintext) = if let Some(client) = client_key.as_ref() {
+            if state.key(&client.key_id).is_some() {
+                return Err(AdminError::AlreadyExists);
+            }
+            let key = AdminKey {
+                id: client.key_id.clone(),
+                secret_hash: client.key_hash.clone(),
+                name,
+                scopes: AdminScope::all().to_vec(),
+                status: AdminKeyStatus::Active,
+                created_at: now(),
+                last_used_at: None,
+                expires_at: None,
+                revoked_at: None,
+                revision: new_revision,
+            };
+            let metadata = admin_key_metadata(&key);
+            (key, metadata, None)
+        } else {
+            let created = Self::new_admin_key(name, AdminScope::all().to_vec(), new_revision, None)?;
+            (created.key, created.metadata, Some(created.plaintext))
+        };
+        let key_id = key.id.clone();
         state.bootstrap.consumed = true;
         state.bootstrap.consumed_at = Some(now());
+        state.bootstrap.admin_key_id = Some(key_id.clone());
         state.updated_at = now();
         state.revision = new_revision;
-        state.admin_keys.push(created.key.clone());
+        state.admin_keys.push(key);
         let actor = "bootstrap".to_owned();
         let audit = self.audit_mutation(
             &actor,
@@ -465,8 +652,73 @@ impl AdminService {
             request_id,
         )?;
         let mutations = vec![self.admin_state_mutation(&state)?, audit];
-        let committed = self.execute_mutation(revision, &mutations).await?;
-        Ok(created.into_response(committed))
+        match self.execute_mutation(revision, &mutations).await {
+            Ok(committed) => Ok(BootstrapResult {
+                metadata,
+                plaintext,
+                revision: committed,
+            }),
+            Err(error) => {
+                if matches!(error, AdminError::RevisionConflict { .. }) && client_key.is_some() {
+                    match self
+                        .replay_bootstrap_after_conflict(credential, client_key.as_ref())
+                        .await
+                    {
+                        Ok(Some(result)) => return Ok(result),
+                        Ok(None) => {},
+                        Err(replay_error) => return Err(replay_error),
+                    }
+                }
+                Err(error)
+            },
+        }
+    }
+
+    /// Re-read committed state after a revision race and apply idempotent
+    /// replay when the winning request used the same client key.
+    async fn replay_bootstrap_after_conflict(
+        &self,
+        credential: &str,
+        client_key: Option<&BootstrapAdminKey>,
+    ) -> Result<Option<BootstrapResult>, AdminError> {
+        let snapshot = self.read_snapshot().await?;
+        let state = self.admin_state_from_snapshot(&snapshot)?;
+        if !state.bootstrap.consumed {
+            return Ok(None);
+        }
+        Self::replay_bootstrap(&state, credential, client_key).map(Some)
+    }
+
+    /// Build the non-mutating idempotent replay result for consumed bootstrap.
+    fn replay_bootstrap(
+        state: &AdminState,
+        credential: &str,
+        client_key: Option<&BootstrapAdminKey>,
+    ) -> Result<BootstrapResult, AdminError> {
+        let candidate = hash_bootstrap_credential(credential);
+        if !verify_hash(&candidate, &state.bootstrap.credential_hash) {
+            return Err(AdminError::BootstrapInvalid);
+        }
+        let Some(client_key) = client_key else {
+            return Err(AdminError::BootstrapInvalid);
+        };
+        let Some(stored_id) = state.bootstrap.admin_key_id.as_deref() else {
+            return Err(AdminError::BootstrapKeyConflict);
+        };
+        if client_key.key_id != stored_id {
+            return Err(AdminError::BootstrapKeyConflict);
+        }
+        let Some(key) = state.key(stored_id) else {
+            return Err(AdminError::BootstrapKeyConflict);
+        };
+        if !verify_hash(&client_key.key_hash, &key.secret_hash) {
+            return Err(AdminError::BootstrapKeyConflict);
+        }
+        Ok(BootstrapResult {
+            metadata: admin_key_metadata(key),
+            plaintext: None,
+            revision: key.revision,
+        })
     }
 
     /// Create an administrator key.
@@ -1790,6 +2042,51 @@ fn paginate(values: &[Value], limit: usize, cursor: Option<&str>) -> Result<(Vec
     Ok((page, next_cursor))
 }
 
+/// Stable wire label for a hydration state.
+fn hydration_label(hydration: HydrationState) -> &'static str {
+    match hydration {
+        HydrationState::Hydrating => "hydrating",
+        HydrationState::Ready => "ready",
+        HydrationState::Failed => "failed",
+    }
+}
+
+/// Component checks for the aggregate status document.
+fn status_checks(hydration: HydrationState, bootstrap_consumed: bool) -> Value {
+    json!({
+        "store": "ok",
+        "snapshot": match hydration {
+            HydrationState::Hydrating => "pending",
+            HydrationState::Ready => "ok",
+            HydrationState::Failed => "failed",
+        },
+        "bootstrap": if bootstrap_consumed { "consumed" } else { "available" },
+    })
+}
+
+/// Validate the public id of a client-supplied bootstrap admin key.
+fn validate_bootstrap_key_id(value: &str) -> Result<(), AdminError> {
+    if value.len() != 20 || !value.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return Err(invalid("key_id", "key_id must be exactly 20 base62 characters"));
+    }
+    Ok(())
+}
+
+/// Validate the verifier of a client-supplied bootstrap admin key.
+fn validate_bootstrap_key_hash(value: &str) -> Result<(), AdminError> {
+    if value.len() != 64
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+    {
+        return Err(invalid(
+            "key_hash",
+            "key_hash must be exactly 64 lowercase hexadecimal characters",
+        ));
+    }
+    Ok(())
+}
+
 /// Require a client revision to match the committed revision.
 fn ensure_expected_revision(expected: u64, actual: u64) -> Result<(), AdminError> {
     if expected == actual {
@@ -2674,5 +2971,194 @@ mod tests {
         let debug = format!("{key:?}");
         assert!(!debug.contains("super-secret-hash"), "{debug}");
         assert!(debug.contains("[REDACTED]"), "{debug}");
+    }
+    fn stored_admin_state(snapshot: &ResourceSnapshot) -> AdminState {
+        let record = snapshot
+            .records
+            .iter()
+            .find(|record| record.key() == admin_state_key(&tenant(), &instance()))
+            .expect("admin state record");
+        serde_json::from_value(record.payload.clone()).expect("admin state")
+    }
+
+    fn audit_count(snapshot: &ResourceSnapshot) -> usize {
+        snapshot
+            .records
+            .iter()
+            .filter(|record| record.kind == ADMIN_AUDIT_KIND)
+            .count()
+    }
+
+    #[tokio::test]
+    async fn status_authorization_uses_a_dedicated_path() {
+        let context = context().await;
+        assert_eq!(context.admin.authorize_status(BOOTSTRAP).await, Ok(()));
+
+        let created = context
+            .admin
+            .bootstrap(BOOTSTRAP, "req-bootstrap", Some("root".to_owned()), None)
+            .await
+            .expect("bootstrap");
+        assert_eq!(
+            context.admin.authorize_status(BOOTSTRAP).await,
+            Err(AdminError::Unauthorized),
+            "consumed bootstrap credential must not read status"
+        );
+        assert_eq!(context.admin.authorize_status(&created.plaintext).await, Ok(()));
+
+        let root = context
+            .admin
+            .authenticate(&created.plaintext)
+            .await
+            .expect("root principal");
+        let reader = context
+            .admin
+            .create_admin_key(
+                &root,
+                "req-reader",
+                "reader".to_owned(),
+                vec![AdminScope::ResourcesRead],
+                None,
+                None,
+            )
+            .await
+            .expect("reader");
+        assert_eq!(context.admin.authorize_status(&reader.plaintext).await, Ok(()));
+        assert_eq!(
+            context.admin.bootstrap_status(&reader.plaintext).await,
+            Err(AdminError::Forbidden {
+                required: AdminScope::AdminKeys
+            }),
+            "status scope must not relax bootstrap authorization"
+        );
+
+        let auditor = context
+            .admin
+            .create_admin_key(
+                &root,
+                "req-auditor",
+                "auditor".to_owned(),
+                vec![AdminScope::AuditRead],
+                None,
+                None,
+            )
+            .await
+            .expect("auditor");
+        assert_eq!(
+            context.admin.authorize_status(&auditor.plaintext).await,
+            Err(AdminError::Forbidden {
+                required: AdminScope::ResourcesRead
+            })
+        );
+        assert_eq!(
+            context.admin.authorize_status("sk-oai-key_secret").await,
+            Err(AdminError::Unauthorized)
+        );
+    }
+
+    #[tokio::test]
+    async fn client_bootstrap_persists_verifier_and_replays_without_mutation() {
+        let context = context().await;
+        let key_id = "0123456789ABCDEFGHIJ";
+        let secret = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
+        let key_hash = hash_admin_key_parts(key_id, secret);
+        let key = BootstrapAdminKey::new(key_id, &key_hash).expect("client key");
+        let created = context
+            .admin
+            .bootstrap_with_client_key(
+                BOOTSTRAP,
+                "req-client",
+                Some("client-admin".to_owned()),
+                Some(key.clone()),
+                None,
+            )
+            .await
+            .expect("client bootstrap");
+        assert!(created.plaintext.is_none());
+        assert_eq!(created.metadata["id"], key_id);
+        assert_eq!(created.metadata["name"], "client-admin");
+
+        let snapshot = context.store.read_snapshot().await.expect("snapshot");
+        let state = stored_admin_state(&snapshot);
+        assert!(state.bootstrap.consumed);
+        assert_eq!(state.bootstrap.admin_key_id.as_deref(), Some(key_id));
+        assert_eq!(state.key(key_id).expect("key").secret_hash, key_hash);
+        let revision = snapshot.revision;
+        let audits = audit_count(&snapshot);
+
+        let replay = context
+            .admin
+            .bootstrap_with_client_key(BOOTSTRAP, "req-replay", Some("renamed".to_owned()), Some(key), None)
+            .await
+            .expect("idempotent replay");
+        assert_eq!(replay, created);
+        let snapshot = context.store.read_snapshot().await.expect("snapshot");
+        assert_eq!(snapshot.revision, revision);
+        assert_eq!(audit_count(&snapshot), audits);
+        assert_eq!(stored_admin_state(&snapshot).admin_keys.len(), 1);
+
+        let other_id = BootstrapAdminKey::new("JIHGFEDCBA0123456789", key_hash).expect("other id");
+        assert_eq!(
+            context
+                .admin
+                .bootstrap_with_client_key(BOOTSTRAP, "req-conflict", None, Some(other_id), None)
+                .await,
+            Err(AdminError::BootstrapKeyConflict)
+        );
+        let other_hash = BootstrapAdminKey::new(key_id, "a".repeat(64)).expect("other hash");
+        assert_eq!(
+            context
+                .admin
+                .bootstrap_with_client_key(BOOTSTRAP, "req-conflict", None, Some(other_hash), None)
+                .await,
+            Err(AdminError::BootstrapKeyConflict)
+        );
+        let snapshot = context.store.read_snapshot().await.expect("snapshot");
+        assert_eq!(snapshot.revision, revision);
+        assert_eq!(audit_count(&snapshot), audits);
+    }
+
+    #[tokio::test]
+    async fn client_bootstrap_rejects_malformed_pairs_without_mutation() {
+        let context = context().await;
+        let before = context.store.read_snapshot().await.expect("snapshot");
+        let invalid_id = BootstrapAdminKey::new("short", "a".repeat(64));
+        assert!(matches!(invalid_id, Err(AdminError::Invalid { code: "key_id", .. })));
+        let invalid_hash = BootstrapAdminKey::new("0123456789ABCDEFGHIJ", "A".repeat(64));
+        assert!(matches!(
+            invalid_hash,
+            Err(AdminError::Invalid { code: "key_hash", .. })
+        ));
+        let after = context.store.read_snapshot().await.expect("snapshot");
+        assert_eq!(before.revision, after.revision);
+        assert!(!stored_admin_state(&after).bootstrap.consumed);
+    }
+    #[tokio::test]
+    async fn status_snapshot_reports_failed_hydration_with_last_revision() {
+        let store = seeded_store().await;
+        let failing = Arc::new(FailingReadStore {
+            inner: Arc::clone(&store),
+            fail: AtomicBool::new(false),
+        });
+        let reader: Arc<dyn ResourceStore> = Arc::<FailingReadStore>::clone(&failing);
+        let service = Arc::new(ResourceService::new_with_recovery_store(
+            config(),
+            reader,
+            Arc::clone(&store),
+        ));
+        service.hydrate().await.expect("initial hydrate");
+        assert_eq!(service.status().hydration, HydrationState::Ready);
+
+        failing.fail.store(true, Ordering::SeqCst);
+        assert!(service.refresh().await.is_err());
+        assert_eq!(service.status().hydration, HydrationState::Failed);
+        assert_eq!(service.status().revision, Some(1));
+
+        let admin = AdminService::new(Arc::clone(&service), Arc::clone(&store), tenant(), instance());
+        let body = admin.status_snapshot().await.expect("status");
+        assert_eq!(body["hydration"], "failed");
+        assert_eq!(body["ready"], false);
+        assert_eq!(body["revision"], 1);
+        assert_eq!(body["checks"]["snapshot"], "failed");
     }
 }

@@ -111,7 +111,8 @@ A successful model-list response uses the OpenAI list shape:
       "id": "model-a",
       "object": "model",
       "created": 0,
-      "owned_by": "praxis"
+      "owned_by": "praxis",
+      "ready": true
     }
   ]
 }
@@ -119,9 +120,12 @@ A successful model-list response uses the OpenAI list shape:
 
 `id` is the client-facing `model_id`, not the canonical `namespace/name`
 resource identity. `created` is `0` because resource models carry no creation
-timestamp, and `owned_by` is the stable fallback `praxis`. The response never
-includes upstream endpoints, credential references, target model IDs, key
-hashes, or resources from another tenant.
+timestamp, and `owned_by` is the stable fallback `praxis`. `ready` is `true`
+because `visible_models()` has already applied subscription and model
+readiness filtering; if unready models are ever listed, this field must become
+the evaluated per-model value in the same change. The response never includes
+upstream endpoints, credential references, target model IDs, key hashes, or
+resources from another tenant.
 
 A model is listed only when all of these hold:
 

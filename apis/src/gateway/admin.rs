@@ -84,6 +84,13 @@ pub struct AdminBootstrapState {
     /// When the credential was consumed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consumed_at: Option<String>,
+    /// Public id of the admin key created by bootstrap.
+    ///
+    /// This is non-secret metadata used only to recognize an idempotent
+    /// client-supplied-key retry on the bootstrap route. It does not grant
+    /// any post-consumption access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_key_id: Option<String>,
 }
 
 impl fmt::Debug for AdminBootstrapState {
@@ -92,6 +99,7 @@ impl fmt::Debug for AdminBootstrapState {
             .field("credential_hash", &"[REDACTED]")
             .field("consumed", &self.consumed)
             .field("consumed_at", &self.consumed_at)
+            .field("admin_key_id", &self.admin_key_id)
             .finish()
     }
 }
@@ -191,6 +199,7 @@ impl AdminState {
                 credential_hash: bootstrap_credential_hash.into(),
                 consumed: false,
                 consumed_at: None,
+                admin_key_id: None,
             },
             admin_keys: Vec::new(),
             created_at: now.clone(),

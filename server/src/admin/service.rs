@@ -511,6 +511,7 @@ impl AdminService {
             return Err(AdminError::AlreadyExists);
         }
         let key_id = created.key.id.clone();
+        touch_admin_key(&mut state, &principal.key_id);
         state.updated_at = now();
         state.revision = new_revision;
         state.admin_keys.push(created.key.clone());
@@ -559,6 +560,7 @@ impl AdminService {
         let snapshot = self.read_snapshot().await?;
         ensure_expected_revision(expected_revision, snapshot.revision)?;
         let mut state = self.admin_state_from_snapshot(&snapshot)?;
+        touch_admin_key(&mut state, &principal.key_id);
         let Some(key) = state.admin_keys.iter_mut().find(|key| key.id == key_id) else {
             return Err(AdminError::NotFound);
         };
@@ -634,6 +636,7 @@ impl AdminService {
     /// validation errors for dangling references or cross-tenant writes.
     #[expect(
         clippy::too_many_arguments,
+        clippy::too_many_lines,
         reason = "resource identity and optimistic revision are explicit inputs"
     )]
     pub async fn create_resource(
@@ -650,6 +653,7 @@ impl AdminService {
             ensure_expected_revision(expected, snapshot.revision)?;
         }
         let mut resources = self.resources_from_snapshot(&snapshot)?;
+        let admin_state = self.admin_state_from_snapshot(&snapshot)?;
         let new_revision = next_revision(snapshot.revision)?;
         let id = collection_upsert(&mut resources, collection, body, new_revision, None, &self.tenant_id)?;
         let committed = self
@@ -660,6 +664,7 @@ impl AdminService {
                 &format!("{}/{id}", collection.segment()),
                 snapshot.revision,
                 resources,
+                Some(admin_state),
             )
             .await?;
         let resource = collection_get(
@@ -699,6 +704,7 @@ impl AdminService {
         let snapshot = self.read_snapshot().await?;
         ensure_expected_revision(expected_revision, snapshot.revision)?;
         let mut resources = self.resources_from_snapshot(&snapshot)?;
+        let admin_state = self.admin_state_from_snapshot(&snapshot)?;
         let id = canonical_id(namespace, name)?;
         let new_revision = next_revision(snapshot.revision)?;
         collection_upsert(
@@ -717,6 +723,7 @@ impl AdminService {
                 &format!("{}/{id}", collection.segment()),
                 snapshot.revision,
                 resources,
+                Some(admin_state),
             )
             .await?;
         let resource = collection_get(
@@ -754,6 +761,7 @@ impl AdminService {
         let snapshot = self.read_snapshot().await?;
         ensure_expected_revision(expected_revision, snapshot.revision)?;
         let mut resources = self.resources_from_snapshot(&snapshot)?;
+        let admin_state = self.admin_state_from_snapshot(&snapshot)?;
         let id = canonical_id(namespace, name)?;
         if !collection_remove(&mut resources, collection, &id) {
             return Err(AdminError::NotFound);
@@ -766,6 +774,7 @@ impl AdminService {
             &format!("{}/{id}", collection.segment()),
             snapshot.revision,
             resources,
+            Some(admin_state),
         )
         .await
     }
@@ -834,6 +843,7 @@ impl AdminService {
             ensure_expected_revision(expected, snapshot.revision)?;
         }
         let mut resources = self.resources_from_snapshot(&snapshot)?;
+        let admin_state = self.admin_state_from_snapshot(&snapshot)?;
         if resources.api_keys.len() >= MAX_COLLECTION_ITEMS {
             return Err(invalid("api_keys", "the API key limit has been reached"));
         }
@@ -892,6 +902,7 @@ impl AdminService {
                 &format!("api-key/{key_id}"),
                 snapshot.revision,
                 resources,
+                Some(admin_state),
             )
             .await?;
         let snapshot = self.read_snapshot().await?;
@@ -925,6 +936,7 @@ impl AdminService {
         let snapshot = self.read_snapshot().await?;
         ensure_expected_revision(expected_revision, snapshot.revision)?;
         let mut resources = self.resources_from_snapshot(&snapshot)?;
+        let admin_state = self.admin_state_from_snapshot(&snapshot)?;
         let Some(key) = resources.api_keys.iter_mut().find(|key| key.id == key_id) else {
             return Err(AdminError::NotFound);
         };
@@ -941,6 +953,7 @@ impl AdminService {
             &format!("api-key/{key_id}"),
             snapshot.revision,
             resources,
+            Some(admin_state),
         )
         .await
     }
@@ -1221,6 +1234,7 @@ impl AdminService {
         target: &str,
         expected_revision: u64,
         resources: ResourceSet,
+        mut admin_state: Option<AdminState>,
     ) -> Result<u64, AdminError> {
         let payload = resource_set_payload(&resources).map_err(|_error| AdminError::Internal)?;
         let key = resource_set_key(&self.tenant_id, &self.instance_id);
@@ -1234,8 +1248,14 @@ impl AdminService {
             None,
             request_id,
         )?;
-        self.execute_mutation(expected_revision, &[ResourceMutation::put(key, payload), audit])
-            .await
+        let mut mutations = vec![ResourceMutation::put(key, payload), audit];
+        if let Some(state) = admin_state.as_mut() {
+            touch_admin_key(state, &principal.key_id);
+            state.revision = new_revision;
+            state.updated_at = now();
+            mutations.push(self.admin_state_mutation(state)?);
+        }
+        self.execute_mutation(expected_revision, &mutations).await
     }
 
     /// Apply a mutation through the ordinary or post-failure recovery path.
@@ -1404,6 +1424,13 @@ impl NewAdminKey {
             plaintext: self.plaintext,
             revision,
         }
+    }
+}
+
+/// Record a successful use of an admin key in persistent state.
+fn touch_admin_key(state: &mut AdminState, key_id: &str) {
+    if let Some(key) = state.admin_keys.iter_mut().find(|key| key.id == key_id) {
+        key.last_used_at = Some(now());
     }
 }
 
@@ -2495,6 +2522,12 @@ mod tests {
             .expect("create credential");
         assert_eq!(credential.resource["source"]["env_var"], "PROVIDER_TOKEN");
         assert!(credential.resource.get("value").is_none());
+        let (keys, _) = context.admin.list_admin_keys().await.expect("list admin keys");
+        let root_metadata = keys
+            .iter()
+            .find(|key| key["id"] == principal.key_id)
+            .expect("root metadata");
+        assert!(root_metadata["last_used_at"].is_string());
 
         let policy = context
             .admin

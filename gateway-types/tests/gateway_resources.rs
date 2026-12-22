@@ -10,7 +10,7 @@
     reason = "integration tests"
 )]
 
-use praxis_ai_apis::gateway::{NamespacedId, ResourceSet, ValidationError};
+use praxis_ai_gateway_types::{NamespacedId, ResourceSet, ValidationError};
 
 /// Minimal seed using env/file references for every secret.
 const SEED: &str = "tenant_id: tenant-a
@@ -76,7 +76,7 @@ mod tests {
         assert!(serde_yaml::from_str::<ResourceSet>(&unknown).is_err());
 
         let mut resources: ResourceSet = serde_yaml::from_str(SEED).expect("seed");
-        resources.models[0].tenant_id = praxis_ai_apis::gateway::TenantId::new("tenant-b");
+        resources.models[0].tenant_id = praxis_ai_gateway_types::TenantId::new("tenant-b");
         assert!(matches!(
             resources.validate(),
             Err(ValidationError::TenantMismatch { .. })

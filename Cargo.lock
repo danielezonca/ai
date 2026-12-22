@@ -3688,6 +3688,7 @@ dependencies = [
  "object_store",
  "openssl",
  "percent-encoding",
+ "praxis-ai-gateway-types",
  "praxis-ai-store",
  "praxis-ai-store-backends",
  "praxis-ai-store-lifecycle",
@@ -3739,6 +3740,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "praxis-ai-cli"
+version = "0.15.1"
+dependencies = [
+ "chrono",
+ "clap",
+ "praxis-ai-gateway-types",
+ "praxis-proxy-tls",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "url",
+ "yaml_serde",
+ "zeroize",
+]
+
+[[package]]
 name = "praxis-ai-filters"
 version = "0.15.1"
 dependencies = [
@@ -3785,6 +3804,16 @@ dependencies = [
  "wiremock",
  "yaml_serde",
  "zeroize",
+]
+
+[[package]]
+name = "praxis-ai-gateway-types"
+version = "0.15.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+ "yaml_serde",
 ]
 
 [[package]]

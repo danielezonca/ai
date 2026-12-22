@@ -105,6 +105,7 @@ notify = { workspace = true }
 object_store = { workspace = true, optional = true }
 openssl = { workspace = true }
 percent-encoding = { workspace = true }
+praxis-ai-gateway-types = { workspace = true }
 praxis-ai-store = { workspace = true }
 praxis-ai-store-lifecycle = { workspace = true, optional = true }
 # apis uses the SQL backends directly in the responses and conversations store

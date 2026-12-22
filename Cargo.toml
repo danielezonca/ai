@@ -8,6 +8,8 @@ members = [
     "server/build_support",
     "filters",
     "apis",
+    "gateway-types",
+    "cli",
     "benchmarks",
     "integrations/llmd/ext-proc",
     "xtask",
@@ -56,10 +58,12 @@ rand = "0.10.3"
 rcgen = "0.14.10"
 redis = { version = "1.7.0", default-features = false, features = ["sentinel", "tokio-rustls-comp"] }
 regex = "1.13.1"
-# reqwest is a dev/test-only dependency. Production callouts use
-# SubRequestClient, which inherits TLS from the process-wide Pingora
-# provider (praxis_tls::provider::install). `rustls-no-provider` avoids
-# compiling aws-lc-rs into test binaries.
+# reqwest is a production dependency of the standalone `praxis` CLI only.
+# The server data plane (praxis-ai-proxy, filters, stores, and apis normal or
+# build graphs) must keep using SubRequestClient, which inherits TLS from the
+# process-wide Pingora provider (praxis_tls::provider::install). The CLI
+# installs the same provider before constructing a client. `rustls-no-provider`
+# avoids compiling aws-lc-rs into CLI and test binaries.
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json", "stream"] }
 # Temporary pin while modelcontextprotocol/rust-sdk#1508 (sha2 behind the
 # default `skill-digest` feature) is upstreamed: rmcp 3.12.0 plus that change
@@ -136,6 +140,8 @@ praxis-test-utils = { path = "tests/utils", default-features = false }
 praxis-ai-llmd-ext-proc = { version = "0.15.1", path = "integrations/llmd/ext-proc" }
 
 # Praxis AI workspace dependencies
+praxis-ai-cli = { version = "0.15.1", path = "cli" }
+praxis-ai-gateway-types = { version = "0.15.1", path = "gateway-types" }
 praxis-ai-proxy = { version = "0.15.1", path = "server", default-features = false }
 praxis-ai-filters = { version = "0.15.1", path = "filters", default-features = false }
 praxis-ai-store = { version = "0.15.1", path = "store" }
